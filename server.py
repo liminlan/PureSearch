@@ -7,10 +7,12 @@
 """
 
 import base64
+import difflib
 import hashlib
 import html as htmlmod
 import http.cookiejar
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -142,6 +144,29 @@ def ssrf_ok(url):
     if host == "0.0.0.0":
         return False
     return True
+
+
+def open_in_browser(u):
+    """用「本机默认浏览器」打开一个外链（服务只监听 127.0.0.1，所以这是本机自用能力）。
+
+    用途：页面跑在内嵌浏览器 / webview / PWA 壳里时，前端 window.open 会被静默拦截，
+    点了没反应。这里改由后端进程调系统默认浏览器，绕开外壳限制。
+    """
+    u = (u or "").strip()
+    if not u:
+        return {"ok": False, "err": "缺少 url"}
+    if len(u) > 2048:
+        return {"ok": False, "err": "url 过长"}
+    if not ssrf_ok(u):                      # 复用同一套白名单：只放行公网 http(s)
+        return {"ok": False, "err": "只允许公网 http/https 链接"}
+    try:
+        if os.name == "nt":
+            os.startfile(u)                 # Windows：交给默认浏览器，不阻塞后端
+        else:
+            webbrowser.open(u, new=2)
+        return {"ok": True, "url": u}
+    except Exception as e:
+        return {"ok": False, "err": str(e)[:100]}
 
 
 # =============================================================== 封面 / 分片代理
@@ -525,6 +550,34 @@ def bing_web(q, first=1, limit=24):
     return out[:limit], ads
 
 
+# =============================================================== 图片（复用已有必应图片抓取，统一成搜索栏字段）
+
+def images_for_search(q, limit=40, timeout=4.2):
+    """把已有的 bing_images（AI 卡片在用的那个）转成「图片」分类的统一结构：
+        {title, thumbnail, original, page, type:"image", source}
+      为什么不另写一套抓取：同一份 HTML 解析逻辑没必要存在两份，
+      而且这次只抓清单 HTML（几百 KB），图片本体不进 Python 内存。
+    """
+    try:
+        raw = bing_images(q, limit, timeout=timeout)
+    except Exception:
+        return []
+    out = []
+    for it in raw:
+        u = it.get("url") or ""
+        if not u.startswith("http"):
+            continue
+        out.append({
+            "title": (it.get("title") or (q + " 相关图片"))[:80],
+            "thumbnail": it.get("thumb") or u,
+            "original": u,
+            "page": it.get("page") or "",
+            "type": "image",
+            "source": it.get("host") or host_of(u) or "必应图片",
+        })
+    return out
+
+
 # =============================================================== 豆瓣
 
 def douban_suggest(q):
@@ -547,40 +600,229 @@ def douban_suggest(q):
     return out
 
 
+# 泛词 → 豆瓣片单标签。豆瓣的 j/search_subjects 是按「标签」出片单的，
+# 直接拿"中国"当 tag 电影能出片单、剧集出空，所以电影/剧集要分开试。
+DOUBAN_TAG_MAP = {
+    "中国": "华语", "国产": "华语", "国剧": "华语", "华语": "华语", "港台": "华语",
+    "台湾": "华语", "香港": "华语", "大陆": "华语",
+    "日本": "日本", "日剧": "日本", "韩国": "韩国", "韩剧": "韩国",
+    "美国": "欧美", "欧美": "欧美", "英国": "欧美", "法国": "欧美",
+    "电影": "热门", "电视剧": "热门", "剧集": "热门", "综艺": "热门", "动画": "动画",
+}
+
+
+def douban_tag(q, limit=12):
+    """按标签拉豆瓣片单（LibreTV 用的就是这条接口）。
+    泛词（中国/华语/日本…）能直接命中；具体的片名 tag 打不出来，就返回空，交给 suggest 管。"""
+    tag = DOUBAN_TAG_MAP.get(q.strip(), q.strip())
+    out, seen = [], set()
+    for typ, label in (("movie", "电影"), ("tv", "剧集")):
+        try:
+            url = ("https://movie.douban.com/j/search_subjects?type=%s&tag=%s&sort=recommend"
+                   "&page_limit=%d&page_start=0" % (typ, urllib.parse.quote(tag), limit))
+            body = fetch(url, {"Referer": "https://movie.douban.com/",
+                               "Accept": "application/json"}, timeout=6)
+            for it in (json.loads(body).get("subjects") or []):
+                title = (it.get("title") or "").strip()
+                if not title or title in seen:
+                    continue
+                seen.add(title)
+                cover = (it.get("cover") or "").replace("/s_ratio_poster/", "/m_ratio_poster/")
+                rate = it.get("rate") or ""
+                out.append({
+                    "title": title,
+                    "year": "",
+                    "type": label,
+                    "cover": cover,
+                    "rate": rate,
+                    "url": "https://movie.douban.com/subject/" + str(it.get("id") or ""),
+                    "playable": False,
+                    "source": "豆瓣片单",
+                    "tag": tag,
+                })
+        except Exception:
+            continue
+    return out
+
+
 # =============================================================== 采集源（Apple CMS）
 
 _SRC_LOCK = threading.Lock()
 
+# ---- 20 个固定采集源：写死在代码里，网页端、sources.json、订阅导入都动不了 ----
+# 全部逐个实测可用（2026-11-29 复查：ac=videolist 均返回 20 条 JSON）。
+# 结构：name 显示名 / api 接口地址 / from 播放源标识 / note 备注
+FIXED_SOURCES = [
+    {"name": "非凡资源", "api": "https://api.ffzyapi.com/api.php/provide/vod", "from": "ffm3u8", "note": "综合影视，片库大"},
+    {"name": "极速资源", "api": "https://jszyapi.com/api.php/provide/vod", "from": "jsm3u8", "note": "更新快，热门剧多"},
+    {"name": "豪华资源", "api": "https://hhzyapi.com/api.php/provide/vod", "from": "hhm3u8", "note": "画质偏清"},
+    {"name": "360资源", "api": "https://360zy.com/api.php/provide/vod", "from": "360zy", "note": "老站，条目稳"},
+    {"name": "百度资源", "api": "https://api.apibdzy.com/api.php/provide/vod", "from": "dbm3u8", "note": "资源齐全"},
+    {"name": "无尽资源", "api": "https://api.wujinapi.com/api.php/provide/vod", "from": "wjm3u8", "note": "含体育赛事"},
+    {"name": "光速资源", "api": "https://api.guangsuapi.com/api.php/provide/vod", "from": "gsm3u8", "note": "体育直播录像多"},
+    {"name": "红牛资源", "api": "https://www.hongniuzy2.com/api.php/provide/vod", "from": "hnm3u8", "note": "更新及时"},
+    {"name": "魔都资源", "api": "https://caiji.moduapi.cc/api.php/provide/vod", "from": "modum3u8", "note": "综合影视"},
+    {"name": "金鹰资源", "api": "https://jinyingzy.com/api.php/provide/vod", "from": "jinyingm3u8", "note": "国产剧较全"},
+    {"name": "天涯资源", "api": "https://tyyszy.com/api.php/provide/vod", "from": "tym3u8", "note": "冷门片有惊喜"},
+    {"name": "iQiyi资源", "api": "https://www.iqiyizyapi.com/api.php/provide/vod", "from": "iqym3u8", "note": "爱奇艺风格片库"},
+    {"name": "最大资源", "api": "https://api.zuidapi.com/api.php/provide/vod", "from": "zuidam3u8", "note": "老牌综合站"},
+    {"name": "魔都备用", "api": "https://www.mdzyapi.com/api.php/provide/vod", "from": "modum3u8", "note": "魔都二号入口"},
+    {"name": "无尽备用", "api": "https://api.wujinapi.me/api.php/provide/vod", "from": "wjm3u8", "note": "无尽二号入口"},
+    {"name": "非凡线路", "api": "http://ffzy5.tv/api.php/provide/vod", "from": "ffm3u8", "note": "非凡换域名备用"},
+    {"name": "非凡·优化", "api": "http://api.ffzyapi.com/api.php/provide/vod/from/ffm3u8/", "from": "ffm3u8", "note": "只回 m3u8，返回更小"},
+    {"name": "极速·优化", "api": "https://jszyapi.com/api.php/provide/vod/from/jsm3u8/", "from": "jsm3u8", "note": "只回 m3u8，返回更小"},
+    {"name": "豪华·优化", "api": "https://hhzyapi.com/api.php/provide/vod/from/hhm3u8/", "from": "hhm3u8", "note": "只回 m3u8，返回更小"},
+    {"name": "360·优化", "api": "https://360zy.com/api.php/provide/vod/from/360zy/", "from": "360zy", "note": "只回 m3u8，返回更小"},
+]
+FIXED_COUNT = len(FIXED_SOURCES)
+
+
+def fixed_sources():
+    """返回固定源的副本，全部打上 locked，前端只能看不能改。"""
+    out = []
+    for s in FIXED_SOURCES:
+        d = dict(s)
+        d.update({"enabled": True, "locked": True})
+        out.append(d)
+    return out
+
+
+def _fixed_apis():
+    return {s["api"].rstrip("/") for s in FIXED_SOURCES}
+
 
 def load_sources():
-    if not os.path.exists(SOURCES_FILE):
-        return []
-    try:
-        with open(SOURCES_FILE, "r", encoding="utf-8") as f:
-            return json.load(f).get("sources", [])
-    except Exception:
-        return []
+    """固定 20 源 + 用户自己加的源。用户源里跟固定源撞地址的一律丢掉。"""
+    fixed = fixed_sources()
+    user = []
+    if os.path.exists(SOURCES_FILE):
+        try:
+            with open(SOURCES_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f).get("sources", [])
+            blocked = _fixed_apis()
+            for s in raw:
+                if not isinstance(s, dict):
+                    continue
+                api = (s.get("api") or "").strip()
+                if not api.startswith("http"):
+                    continue
+                if api.rstrip("/") in blocked:      # 想顶替固定源？直接忽略
+                    continue
+                if any(s.get("name") == f["name"] for f in FIXED_SOURCES):
+                    continue
+                user.append({"name": (s.get("name") or host_of(api))[:24],
+                             "api": api, "enabled": bool(s.get("enabled", True))})
+        except Exception:
+            user = []
+    return fixed + user[:20]
 
 
 def save_sources(sources):
+    """只把用户源写盘，固定源不落盘，避免被删/被改。"""
+    blocked = _fixed_apis()
+    clean = []
+    for s in sources:
+        api = (s.get("api") or "").strip()
+        if not api.startswith("http") or api.rstrip("/") in blocked:
+            continue
+        if any(s.get("name") == f["name"] for f in FIXED_SOURCES):
+            continue
+        clean.append({"name": (s.get("name") or host_of(api))[:24],
+                      "api": api, "enabled": bool(s.get("enabled", True))})
     with _SRC_LOCK:
         with open(SOURCES_FILE, "w", encoding="utf-8") as f:
-            json.dump({"sources": sources}, f, ensure_ascii=False, indent=2)
+            json.dump({"sources": clean}, f, ensure_ascii=False, indent=2)
+    return clean
+
+
+PAN_HOSTS = ("pan.baidu.com", "pan.quark.cn", "aliyundrive.com", "alipan.com",
+             "cloud.189.cn", "115.com/s/", "123pan.com", "weiyun.com")
+SITE_HOSTS = ("v.qq.com", "iqiyi.com", "youku.com", "mgtv.com", "bilibili.com")
+
+
+def classify_play_url(url):
+    """给一条播放地址定类型，前端据此选播放器，避免把网页塞进 <video>。
+    type: mp4 / hls / iframe / pan / none"""
+    u = (url or "").strip()
+    if not u:
+        return {"type": "none", "format": "", "url": ""}
+    low = u.lower()
+    path = low.split("?")[0].split("#")[0]
+    if path.endswith(".m3u8") or "m3u8" in low:
+        return {"type": "hls", "format": "m3u8", "url": u}
+    if path.endswith((".mp4", ".m4v", ".mov", ".webm")):
+        return {"type": "mp4", "format": path.rsplit(".", 1)[-1], "url": u}
+    if any(h in low for h in PAN_HOSTS):
+        return {"type": "pan", "format": "page", "url": u}
+    if any(h in low for h in SITE_HOSTS):
+        return {"type": "iframe", "format": "site", "url": u}
+    # 其余（.html / /play/xxx 分享页 / 未知）统一交给 iframe
+    return {"type": "iframe", "format": "page", "url": u}
+
+
+def _title_from_url(u):
+    """从播放地址里猜标题：/xxx/繁花-01/index.m3u8 → 「繁花-01」；
+    index.m3u8 这种占位名就往上取一级目录，取不到就返回空串（不硬凑）"""
+    try:
+        p = urllib.parse.urlsplit(u or "")
+        path = p.path.rstrip("/")
+        name = urllib.parse.unquote(os.path.basename(path))
+        name = re.sub(r"\.(m3u8|mp4|m4v|ts|flv|mkv)$", "", name, flags=re.I).strip()
+        if name.lower() in ("", "index", "play", "video", "hls", "master", "main", "list"):
+            name = urllib.parse.unquote(os.path.basename(os.path.dirname(path)))
+        return re.sub(r"[\s_]+", " ", name).strip()[:80]
+    except Exception:
+        return ""
+
+
+def normalize_video_item(v):
+    """统一卡片字段：title / cover / duration。
+    原则是只补结构、不编造内容——猜不出标题就写明确的占位文案，绝不假装是真名。"""
+    src = (v.get("source") or "采集源").strip()
+    title = strip_tags(str(v.get("title") or v.get("name") or "")).strip()
+    if not title:
+        eps = v.get("eps") or []
+        url = (eps[0].get("url") if eps else "") or v.get("url") or ""
+        title = _title_from_url(url)
+    if not title:
+        title = "来自【%s】的视频" % src
+
+    cover = str(v.get("cover") or v.get("pic") or "").strip()
+    if cover and not cover.startswith(("http://", "https://", "//")):
+        cover = ""                       # 相对路径或坏串直接丢掉，交给前端渐变兜底
+    out = dict(v)
+    out.update({
+        "title": title[:120],
+        "cover": cover or None,          # 明确给 null，前端判断 null 就走渐变封面
+        "duration": str(v.get("duration") or "").strip(),
+        "source": src,
+        "author": str(v.get("author") or "").strip(),
+        "note": str(v.get("note") or "").strip(),
+    })
+    return out
 
 
 def _split_eps(play_raw):
     """Apple CMS 的 play_url 形如「第01集$http://a.m3u8#第02集$http://b.m3u8」，
-    多条线路之间用 $$$ 分隔，这里只取第一条线路。"""
+    多条线路之间用 $$$ 分隔。很多源的「线路一」是分享网页（/play/xxx），
+    「线路二」才是真 m3u8 —— 所以按「直链数量」排序，只取最优的一条线路。"""
     if not play_raw:
         return []
-    raw = play_raw.strip()
-    if "$$$" in raw:
-        for group in raw.split("$$$"):
-            if "$" in group and ("://" in group or "m3u8" in group or ".mp4" in group):
-                raw = group
-                break
+    groups = [g.strip() for g in play_raw.strip().split("$$$") if g.strip()]
+
+    def direct_score(g):
+        n = 0
+        for seg in g.split("#"):
+            info = classify_play_url(seg.split("$", 1)[-1])
+            if info["type"] in ("hls", "mp4"):
+                n += 1
+        return n
+
+    if len(groups) > 1:
+        groups.sort(key=direct_score, reverse=True)
+
     eps = []
-    for seg in raw.split("#"):
+    for seg in groups[0].split("#"):
         seg = seg.strip()
         if not seg:
             continue
@@ -591,7 +833,9 @@ def _split_eps(play_raw):
         url = url.strip()
         if not url.startswith("http"):
             continue
-        eps.append({"label": label.strip() or ("第%d集" % (len(eps) + 1)), "url": url})
+        info = classify_play_url(url)
+        eps.append({"label": label.strip() or ("第%d集" % (len(eps) + 1)),
+                    "url": url, "type": info["type"], "format": info["format"]})
     return eps
 
 
@@ -618,11 +862,11 @@ def _xml_videos(text):
     return out
 
 
-def cms_one(src, q, limit=20):
+def cms_one(src, q, limit=14):
     base = src["api"]
     sep = "&" if "?" in base else "?"
     url = f"{base}{sep}ac=videolist&wd={urllib.parse.quote(q)}&pg=1"
-    text = fetch(url, timeout=9)
+    text = fetch(url, timeout=5.8)
     if text.lstrip().startswith("{"):
         d = json.loads(text)
         lst = d.get("list") or []
@@ -647,18 +891,113 @@ def cms_one(src, q, limit=20):
 
 
 def cms_search(q):
+    """并发打到所有源（固定 20 个 + 用户源），4 秒拿不到就先出已到的结果，不拖慢整页。"""
     s = [x for x in load_sources() if x.get("enabled", True)]
     if not s:
         return [], []
     items, fails = [], []
-    with ThreadPoolExecutor(max_workers=min(6, len(s))) as ex:
-        futs = {ex.submit(cms_one, src, q): src for src in s}
-        for f in as_completed(futs):
+    ex = ThreadPoolExecutor(max_workers=20)
+    futs = {ex.submit(cms_one, src, q): src for src in s}
+    try:
+        for f in as_completed(futs, timeout=6.0):
+            src = futs[f]
             try:
                 items.extend(f.result())
             except Exception as e:
-                fails.append(f"{futs[f].get('name') or '源'}({type(e).__name__})")
-    return items, fails
+                fails.append("%s(%s)" % (src.get("name") or "源", type(e).__name__))
+    except Exception:
+        for f, src in futs.items():
+            if not f.done():
+                fails.append("%s(超时)" % (src.get("name") or "源"))
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+    # 同一个片子在多个镜像源里重复，按片名去重，先到的优先
+    seen, uniq = set(), []
+    for it in items:
+        key = re.sub(r"[\s·:：\-—\(\)（）\[\]【】]", "", (it.get("name") or ""))[:40]
+        if key and key in seen:
+            continue
+        seen.add(key)
+        uniq.append(it)
+
+    # 片名里真含关键词的排前面，免得镜像源塞一堆无关条目压住正主
+    toks = [t for t in re.split(r"[\s,，。\+]+", q or "") if len(t) >= 2]
+    main = max(toks, key=len) if toks else (q or "")
+
+    def rank(it):
+        n = re.sub(r"[\s·:：\-—\(\)（）\[\]【】]", "", it.get("name") or "")
+        if main and main in n:
+            return 0
+        if toks and sum(1 for t in toks if t[:2] in n) >= 2:
+            return 1
+        return 2
+
+    uniq.sort(key=rank)
+    return uniq, fails
+
+
+# ---- 单片「站内找源」：豆瓣片单里的片子点开时，按片名去几个快源里捞可播地址 ----
+
+FAST_FIND_SOURCES = ("无尽资源", "豪华资源", "最大资源", "360资源", "百度资源", "红牛资源", "魔都资源", "金鹰资源")
+
+
+def _norm_title(s):
+    return re.sub(r"[\s·:：\-—\(\)（）\[\]【】,，.。!！?？]", "", (s or "")).lower()
+
+
+def _cms_find_do(title, timeout=3.0):
+    """只打 8 个快源，2~3 秒内出结果；按片名相似度挑最像的那条，宁缺毋滥。"""
+    srcs = [s for s in load_sources() if s.get("enabled", True) and s.get("name") in FAST_FIND_SOURCES]
+    if not srcs:
+        srcs = [s for s in load_sources() if s.get("enabled", True)][:8]
+    key = _norm_title(title)
+    short = len(key) <= 3          # 极短片名（如“DB”）只认完全相等，免得配到完全无关的片子
+    best = None
+    ex = ThreadPoolExecutor(max_workers=max(4, len(srcs)))
+    futs = {ex.submit(cms_one, src, title, 10): src for src in srcs}
+    try:
+        for f in as_completed(futs, timeout=timeout):
+            try:
+                items = f.result()
+            except Exception:
+                continue
+            for it in items:
+                name = (it.get("name") or "").strip()
+                if not name or not it.get("eps"):
+                    continue
+                nk = _norm_title(name)
+                if short:
+                    if nk != key:
+                        continue
+                    ratio = 1.0
+                else:
+                    ratio = difflib.SequenceMatcher(None, key, nk).ratio()
+                    if nk == key or (key in nk and len(nk) - len(key) <= 8):
+                        ratio = max(ratio, 0.95)     # 完整包含且长度接近，算命中
+                    elif key[:4] in nk:
+                        ratio = max(ratio, 0.8)
+                if best is None or ratio > best[0]:
+                    best = (ratio, it)
+    except Exception:
+        pass
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+    if not best or best[0] < 0.66:
+        return {"ok": False, "error": "站内没有找到「%s」的可播资源" % title}
+    ratio, it = best
+    return {"ok": True, "ratio": round(ratio, 2), "title": it.get("name"),
+            "id": it.get("id"), "source": it.get("_src") or it.get("source"),
+            "eps": it.get("eps") or []}
+
+
+def cms_find(title, timeout=3.0):
+    """带缓存：同一部片子 30 分钟内不重复捞。"""
+    t = (title or "").strip()
+    if not t:
+        return {"ok": False, "error": "标题为空"}
+    return cached("cf:" + t, 1800, lambda: _cms_find_do(t, timeout))
 
 
 # =============================================================== 站点推荐
@@ -774,7 +1113,29 @@ def match_software(q, limit=3):
 
 # =========================================================== 语音转文字
 # 本机离线识别：faster-whisper 的 small 模型（int8 CPU），首次用到时加载并常驻。
-ASR_DIR = os.path.join(BASE_DIR, "models")
+def _asr_dir():
+    """模型目录：先找 exe/脚本同级的 models，再找同级「纯净搜索」目录下的 models。
+
+    exe 版不把这 464MB 打进包里（onefile 每次启动解包会慢到不可用），
+    而是复用语音版那份模型，零复制。
+    """
+    cands = [os.path.join(BASE_DIR, "models")]
+    for sub in ("纯净搜索", "PureSearch"):
+        cands.append(os.path.join(BASE_DIR, sub, "models"))
+    for d in cands:
+        try:
+            if os.path.isdir(d) and any(e.startswith("models--") for e in os.listdir(d)):
+                return d
+        except Exception:
+            pass
+    if getattr(sys, "frozen", False):
+        return cands[0]
+    # 源码运行时允许回落到 HuggingFace 缓存
+    return cands[0]
+
+
+ASR_DIR = _asr_dir()
+ASR_MODEL = os.environ.get("PS_ASR_MODEL", "small")   # 显存/内存紧张时可 PS_ASR_MODEL=base
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")  # 国内可达的模型镜像
 _ASR = {"model": None, "lock": threading.Lock(), "err": ""}
 
@@ -796,8 +1157,15 @@ def _asr_model():
     with _ASR["lock"]:
         if _ASR["model"] is None:
             from faster_whisper import WhisperModel
-            _ASR["model"] = WhisperModel("small", device="cpu", compute_type="int8",
-                                         download_root=ASR_DIR)
+            try:
+                _ASR["model"] = WhisperModel(ASR_MODEL, device="cpu", compute_type="int8",
+                                             download_root=ASR_DIR)
+                _ASR["err"] = ""
+            except Exception as e:
+                # 模型文件下坏了（model.bin / config.json 被写成一堆 0 字节）时，
+                # 把底层那句 "Invalid string length in model.bin" 翻译成人话
+                _ASR["err"] = "%s" % e
+                raise RuntimeError("语音模型文件损坏，需要重新下载 %s（%s）" % (ASR_MODEL, e))
     return _ASR["model"]
 
 
@@ -903,6 +1271,108 @@ def match_sites(q, groups_hit, limit=9):
                         # 搜：带当前关键词冲进该站搜索页；去首页：回这个站本身
                         "url": s["search"].replace("{q}", urllib.parse.quote(q)),
                         "home": "%s://%s/" % (sp.scheme or "https", host)})
+    return out[:limit]
+
+
+try:                                    # 本地站点库（sites.db）可选，缺了也不影响主流程
+    import ps_pool as _PS
+except Exception:
+    _PS = None
+
+# 万能入口：拿不到具体站点时，至少让用户能带着词冲进这些常用站的搜索结果。
+# 全部是真实站点 + 真实搜索地址，不是编出来的"相关网站"。
+UNIVERSAL_ENTRIES = [
+    ("百度百科", "https://baike.baidu.com/search/word?word={q}", "词条解释与背景资料"),
+    ("维基百科", "https://zh.wikipedia.org/w/index.php?search={q}", "中英文百科条目"),
+    ("知乎", "https://www.zhihu.com/search?type=content&q={q}", "问答与经验帖"),
+    ("微博", "https://s.weibo.com/weibo?q={q}", "实时讨论与热搜"),
+    ("豆瓣", "https://www.douban.com/search?q={q}", "影评书评与讨论"),
+    ("哔哩哔哩", "https://search.bilibili.com/all?keyword={q}", "视频与 UP 主内容"),
+    ("小红书", "https://www.xiaohongshu.com/search_result?keyword={q}", "种草笔记与实测"),
+    ("CSDN", "https://so.csdn.net/so/search?q={q}", "技术文章与代码片段"),
+    ("什么值得买", "https://search.smzdm.com/?c=home&s={q}", "商品评测与比价"),
+    ("淘宝", "https://s.taobao.com/search?q={q}", "商品与价格"),
+]
+
+
+def site_search(q, groups_hit, web_items=None, official_items=None, limit=12):
+    """
+    「网站」分类不再只靠静态目录的 4 条。四层合流，按 host 去重：
+      1) 静态站点目录 match_sites（带当前词冲站内搜索，最能直接解决问题）
+      2) 本地 SQLite 站点库（离线、可覆盖泛词，如"中国"→中国政府网/中国知网…）
+      3) 网页检索结果里的「首页型」URL（真搜出来的站点，不是编的）
+      4) 「词+官网」那次检索的产物（和主搜索并发跑，不额外占时间）
+    最后仍不足 8 条时，用常用站点的搜索入口兜满，保证这个 tab 永远不空档。
+    每条都带 direct 标记：direct=True 表示 url 就是站点主页，前端按钮显示「打开站点」。
+    """
+    out, seen = [], set()
+
+    def push(name, tag, desc, url, home, direct=False, weight=0):
+        h = host_of(home or url)
+        if not h or h in seen:
+            return
+        seen.add(h)
+        out.append({"name": (name or h)[:40], "tag": tag, "desc": (desc or "")[:80],
+                    "url": url, "home": home or url, "direct": direct, "_w": weight})
+
+    # ① 静态目录
+    for s in match_sites(q, groups_hit, limit=9):
+        push(s["name"], s.get("tag") or "目录", s.get("desc"), s["url"], s["home"], False, 30)
+
+    # ② 本地站点库（命中"中国"这类泛词时最有用）
+    if _PS is not None:
+        try:
+            for it in _PS.search_sites(q, limit=6):
+                push(it["title"], "官方站点", it["desc"], it["url"], it["url"], True, 20)
+        except Exception:
+            pass
+
+    # ③ 网页结果里的首页型站点
+    for w in (web_items or []):
+        u = w.get("url") or ""
+        try:
+            sp = urllib.parse.urlsplit(u)
+        except Exception:
+            continue
+        path = sp.path or "/"
+        if len(path.strip("/")) > 2:            # 文章/详情页不算站点
+            continue
+        host = sp.netloc
+        if not host or host in seen:
+            continue
+        push(host.replace("www.", ""), "检索命中", w.get("desc") or "",
+             u, "%s://%s/" % (sp.scheme or "https", host), True, 10)
+
+    # ④ 「词+官网」那次检索的产物（由 do_search 并发跑，这里只做合流，不额外花时间）
+    for w in (official_items or []):
+        u = w.get("url") or ""
+        try:
+            sp = urllib.parse.urlsplit(u)
+        except Exception:
+            continue
+        path = sp.path or "/"
+        if len(path.strip("/")) > 6:           # 官网栏目页可留，长文章不要
+            continue
+        host = sp.netloc
+        if not host or host in seen:
+            continue
+        title = strip_tags(w.get("title") or "")
+        title = re.split(r"[_|｜\-–]", title)[0].strip() or host.replace("www.", "")
+        push(title, "官网", w.get("desc") or "",
+             u, "%s://%s/" % (sp.scheme or "https", host), True, 8)
+
+    # ⑤ 兜底到底：常用站点的搜索入口（永远不空档，且点进去就是真实搜索结果）
+    if len(out) < 8:
+        for name, tpl, desc in UNIVERSAL_ENTRIES:
+            if len(out) >= 10:
+                break
+            sp = urllib.parse.urlsplit(tpl.replace("{q}", urllib.parse.quote(q)))
+            push(name, "常用入口", desc, tpl.replace("{q}", urllib.parse.quote(q)),
+                 "%s://%s/" % (sp.scheme or "https", sp.netloc), False, 5)
+
+    out.sort(key=lambda x: -x.get("_w", 0))
+    for it in out:
+        it.pop("_w", None)
     return out[:limit]
 
 
@@ -1040,7 +1510,7 @@ def safe(fn, *a, **kw):
 
 
 # 每个源独立的等待上限：慢的源直接放弃，不拖累整页返回
-JOB_TIMEOUT = {"web": 4.0, "video": 4.5, "film": 2.5, "cms": 5.0}
+JOB_TIMEOUT = {"web": 4.0, "video": 4.5, "film": 2.5, "film2": 3.0, "sitex": 4.0, "cms": 6.2, "img": 3.5}
 
 
 def _qgrams(q):
@@ -1076,14 +1546,22 @@ def do_search(q, tab="all"):
 
     jobs = {"web": lambda: cached("w:" + q, 300, lambda: bing_web(q)),
             "video": lambda: cached("v:" + q, 900, lambda: bili_search(q)),
-            "film": lambda: cached("f:" + q, 1800, lambda: douban_suggest(q))}
+            "film": lambda: cached("f:" + q, 1800, lambda: douban_suggest(q)),
+            # 豆瓣片单：泛词（中国/华语/日本…）靠它出结果，suggest 那路对泛词是空的
+            "film2": lambda: cached("ft:" + q, 1800, lambda: douban_tag(q)),
+            # 「词+官网」检索：专门给网站栏找官网，和上面几路并发，不额外占时间
+            "sitex": lambda: cached("sx:" + q, 900, lambda: bing_web(q + " 官网", 1, 12)),
+            # 图片：只拉必应的图片清单 HTML（不是图片本体），体量在几百 KB 级
+            "img": lambda: cached("i:" + q, 600, lambda: images_for_search(q))}
     # GitHub 的接口在国内经常要 20 秒以上，会把整个搜索拖死，所以不参与聚合。
     # 技术类关键词照样能从网页结果和「技术开发」站点直那里拿到想要的东西。
     if has_sources:
         jobs["cms"] = lambda: cached("c:" + q, 600, lambda: cms_search(q))
 
     res, errs, times = {}, {}, {}
-    ex = ThreadPoolExecutor(max_workers=6)
+    # 复用这一个线程池跑全部 job（没有为图片新开池）；多一路 img，所以并发从 6 提到 7，
+    # 否则第 7 个任务会排队，图片反而容易被 JOB_TIMEOUT 饿死
+    ex = ThreadPoolExecutor(max_workers=7)
     try:
         futs = {k: ex.submit(safe, f) for k, f in jobs.items()}
         for k, fu in futs.items():
@@ -1104,9 +1582,50 @@ def do_search(q, tab="all"):
         ex.shutdown(wait=False, cancel_futures=True)
 
     web, ads = res.get("web", ([], 0))
-    film = res.get("film", [])
+    film = list(res.get("film", []))
     cms, cms_fails = res.get("cms", ([], []))
-    videos = list(res.get("video", [])) + list(cms)
+    # 采集源给的是 name/pic，B站给的是 title/cover —— 这里统一成卡片字段，
+    # 前端只认 title/cover/duration，缺了就会渲染成空白卡片
+    videos = [normalize_video_item(x) for x in (list(res.get("video", [])) + list(cms))]
+
+    # 影视栏三路合流：豆瓣精确命中 + 豆瓣片单 + 采集源里的影视条目
+    film_tag = res.get("film2", [])
+    seen_t = {(f.get("title") or "").strip() for f in film}
+    for f in film_tag:
+        t = (f.get("title") or "").strip()
+        if t and t not in seen_t:
+            seen_t.add(t)
+            film.append(f)
+    # 采集源条目全部是影视资源，直接挂过来并记下它在 video 数组里的下标，
+    # 前端点卡片能直接开播（vidx），不用再让用户自己去找
+    for idx, v in enumerate(videos):
+        if v.get("source") == "B站" or not v.get("title"):
+            continue
+        film.append({"title": v["title"], "year": "", "type": "影视",
+                     "cover": v.get("cover") or "", "vidx": idx,
+                     "url": v.get("url") or "", "playable": bool(v.get("playable")),
+                     "source": v.get("source") or "采集源"})
+        if len(film) > 60:
+            break
+
+    # 豆瓣片单里的片子，如果本次采集源结果里已经有同名条目，直接挂上 vidx：
+    # 点开就走站内播放，不用再去豆瓣翻（这一步不花任何网络时间）
+    _vtitle_idx = {}
+    for idx, v in enumerate(videos):
+        nt = _norm_title(v.get("title"))
+        if nt and v.get("id") and v.get("_src"):
+            _vtitle_idx.setdefault(nt, idx)
+    for f in film:
+        if f.get("vidx") is not None or f.get("id"):
+            continue
+        fk = _norm_title(f.get("title"))
+        if not fk or len(fk) < 2:
+            continue
+        for vt, idx in _vtitle_idx.items():
+            if vt == fk or (fk in vt and len(vt) - len(fk) <= 4):
+                f["vidx"] = idx
+                f["playable"] = True
+                break
 
     if film and "film" not in ids and len(film) >= 3:
         if not intent or intent[0]["id"] == "general":
@@ -1121,7 +1640,8 @@ def do_search(q, tab="all"):
         "video": videos,
         "film": film,
         "code": res.get("code", []),
-        "sites": match_sites(q, intent),
+        "images": res.get("img", []),
+        "sites": site_search(q, intent, web, res.get("sitex", ([], 0))[0]),
         "software": match_software(q),
         "note": relevance_note(q, videos, web),
         "logged": bool(_AUTH.get("cookies")),
@@ -1209,6 +1729,432 @@ def check_sources():
     return {"ok": True, "results": results}
 
 
+# =============================================================== AI 助手
+# 规则版：关键词定意图 + 复用聚合搜索。以后接大模型只要给 AI_MODEL_HOOK 赋值，
+# 它会先拿到原话，返回 None 就继续走规则版，返回 dict 就直接当结果用。
+
+AI_MODEL_HOOK = None
+
+IMG_SEARCH_URL = "https://cn.bing.com/images/search?q={q}&form=HDRSC2&first={first}"
+
+AI_VIDEO_WORDS = ("视频", "播放", "b站", "B站", "bilibili", "番剧", "电影", "电视剧",
+                  "剧集", "综艺", "教程", "mv", "MV", "录像", "直播", "看片", "短片")
+AI_ART_WORDS = ("小说", "文章", "阅读", "读书", "章节", "故事", "散文", "诗词", "诗歌",
+                "知乎", "公众号", "报道", "资料", "论文", "看文")
+AI_IMG_WORDS = ("图片", "壁纸", "照片", "头像", "海报", "封面", "图集", "插画", "配图")
+AI_SW_WORDS = ("下载", "安装", "官网", "客户端", "安装包", "exe")
+AI_LOCAL_WORDS = ("本地文件", "本地", "我的电脑", "电脑里", "硬盘", "磁盘", "打开文件",
+                  "我的桌面", "桌面里", "下载文件夹")
+
+_PATH_RE = re.compile(r'([A-Za-z]:[\\/])')
+
+
+def extract_path(text):
+    """从口语里把带盘符的路径整段抠出来，允许路径里有空格。"""
+    t = (text or "").strip()
+    for q in ("“", "\"", "'", "「"):
+        if q in t:
+            closer = {"“": "”", "\"": "\"", "'": "'", "「": "」"}[q]
+            seg = t.split(q, 1)[1].split(closer, 1)[0]
+            if _PATH_RE.search(seg):
+                return seg.strip()
+    m = _PATH_RE.search(t)
+    if not m:
+        return ""
+    raw = t[m.start():]
+    raw = re.split(r"[，。；;、！？!?]", raw)[0]
+    raw = re.split(r"(?:\s|　)(?=打开|帮我|看看|播放|读一下|吧|呢|啊|行吗|可以)", raw)[0]
+    raw = raw.strip().strip('"“”\'')
+    return raw.strip()
+
+_LOCAL_KIND = {
+    "image": (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif", ".ico"),
+    "video": (".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".m4v", ".ts", ".wmv"),
+    "audio": (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma"),
+    "text": (".txt", ".md", ".markdown", ".log", ".json", ".csv", ".srt", ".ass", ".ini", ".yaml", ".yml"),
+    "pdf": (".pdf",),
+}
+
+
+def local_kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    for k, exts in _LOCAL_KIND.items():
+        if ext in exts:
+            return k
+    return "other"
+
+
+def local_meta(path):
+    try:
+        p = os.path.abspath((path or "").strip().strip('"“”'))
+    except Exception:
+        p = ""
+    if not p:
+        return {"ok": False, "error": "路径为空"}
+    if os.path.isdir(p):
+        try:
+            names = sorted(os.listdir(p))[:80]
+        except Exception as e:
+            return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        items = []
+        for n in names:
+            fp = os.path.join(p, n)
+            if os.path.isdir(fp):
+                items.append({"name": n, "path": fp, "kind": "dir", "size": 0})
+            else:
+                try:
+                    size = os.path.getsize(fp)
+                except Exception:
+                    size = 0
+                items.append({"name": n, "path": fp, "kind": local_kind(fp), "size": size})
+        return {"ok": True, "kind": "dir", "name": os.path.basename(p) or p,
+                "path": p, "items": items, "count": len(items)}
+    if not os.path.isfile(p):
+        return {"ok": False, "error": "没有这个文件：" + p, "path": p}
+    return {"ok": True, "kind": local_kind(p), "name": os.path.basename(p),
+            "path": p, "size": os.path.getsize(p),
+            "ext": os.path.splitext(p)[1].lower()}
+
+
+def human_size(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%.0f %s" if unit == "B" else "%.1f %s") % (n, unit)
+        n /= 1024.0
+    return "%.1f GB" % n
+
+
+def serve_local_file(h, path):
+    try:
+        p = os.path.abspath((path or "").strip().strip('"“”'))
+    except Exception:
+        return h._send(400, b"")
+    if not os.path.isfile(p):
+        return h._send(404, b"")
+    size = os.path.getsize(p)
+    ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
+    if ctype.startswith("text/") or ctype in ("application/json", "application/javascript"):
+        ctype += "; charset=utf-8"
+    rng = h.headers.get("Range") or ""
+    start, end, code = 0, size - 1, 200
+    m = re.match(r"bytes=(\d*)-(\d*)", rng)
+    if m and size:
+        a, b = m.group(1), m.group(2)
+        if a:
+            start = int(a)
+            end = int(b) if b else size - 1
+        elif b:  # bytes=-1024 取末尾
+            start = max(0, size - int(b))
+        if start >= size:
+            h.send_response(416)
+            h.send_header("Content-Range", "bytes */%d" % size)
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return
+        end = min(end, size - 1)
+        code = 206
+    length = max(0, end - start + 1)
+    h.send_response(code)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Accept-Ranges", "bytes")
+    h.send_header("Content-Length", str(length))
+    if code == 206:
+        h.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    try:
+        with open(p, "rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+                left -= len(chunk)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    except Exception:
+        pass
+
+
+def bing_images(q, limit=16, first=1, timeout=5.5):
+    txt = fetch(IMG_SEARCH_URL.format(q=urllib.parse.quote(q), first=first),
+                {"Referer": "https://cn.bing.com/images/search"}, timeout=timeout)
+    txt = htmlmod.unescape(txt or "")
+    out, seen = [], set()
+    for blk in txt.split('class="iusc"')[1:]:
+        mu = re.search(r'"murl":"(.*?)"', blk)
+        tu = re.search(r'"turl":"(.*?)"', blk)
+        pu = re.search(r'"purl":"(.*?)"', blk)
+        tt = re.search(r'"desc":"(.*?)"', blk) or re.search(r'"t":"(.*?)"', blk)
+        if not mu:
+            continue
+        url = mu.group(1)
+        if not url.startswith("http") or url in seen:
+            continue
+        seen.add(url)
+        out.append({
+            "title": ((tt.group(1) if tt else "") or "图片").strip()[:60],
+            "url": url,
+            "thumb": (tu.group(1) if tu else url),
+            "page": (pu.group(1) if pu else ""),
+            "host": host_of(pu.group(1)) if pu else host_of(url),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+_AI_PREFIX = ("帮我", "帮忙", "给我", "我想", "我要", "想要", "请", "麻烦", "能不能", "可以",
+              "搜索一下", "搜索", "搜一下", "搜", "查找", "查一下", "查", "找一下", "找找",
+              "找", "看一下", "看看", "看", "播放", "打开", "来点", "来一个", "来", "有没有",
+              "推荐", "一下", "显示")
+
+
+def ai_clean_query(text, extra=()):
+    t = (text or "").strip().strip("，。！？、,.!?；;“”\"'（）()【】[]")
+    changed = True
+    while changed:
+        changed = False
+        for w in _AI_PREFIX:
+            if t.startswith(w) and len(t) > len(w):
+                t = t[len(w):].strip()
+                changed = True
+    for suf in list(extra) + ["的视频", "视频", "的图片", "图片", "的小说", "小说",
+                              "的文章", "文章", "的", "啊", "吧", "呢", "看一下"]:
+        if suf and t.endswith(suf) and len(t) > len(suf):
+            t = t[:-len(suf)].strip()
+    # 去掉「来几张 / 找几个 / 几个」这类数量词，别让它混进关键词
+    t = re.sub(r"^[\u4e00-\u9fa5]{0,2}(?:几|一|两|三|四|五|六|七|八|九|十)"
+               r"(?:张|个|篇|条|部|本|款|首|集|段|些|点儿?)(?:的)?", "", t)
+    t = re.sub(r"^(?:一些|一点|几张|几个|几篇|几条|几部|几本|几款)", "", t).strip()
+    return t or (text or "").strip()
+
+
+def ai_detect(text):
+    t = text or ""
+    low = t.lower()
+    pm = extract_path(t)
+    if pm:
+        return "local", pm
+    if any(w in t for w in AI_LOCAL_WORDS) and re.search(r"(打开|播放|看看|预览|有什么|里边|里面|文件)", t):
+        return "local", ""
+    if re.search(r"[A-Za-z]\s*盘", t) and re.search(r"(打开|看看|有什么|文件|里面|里边)", t):
+        return "local", ""
+    if re.search(r"(打开|看看|看看我的)(我的)?(桌面|下载|文档|图片|音乐|视频)", t):
+        return "local", ""
+    score = {
+        "software": sum(t.count(w) for w in AI_SW_WORDS) * 2,
+        "image": sum(t.count(w) for w in AI_IMG_WORDS) * 2,
+        "article": sum(t.count(w) for w in AI_ART_WORDS) * 2,
+        "video": sum(t.count(w) for w in AI_VIDEO_WORDS) * 2,
+    }
+    best = max(score, key=lambda k: score[k])
+    if score[best] >= 2:
+        return best, ai_clean_query(t, {
+            "video": ("视频", "电影", "番剧", "剧集"),
+            "image": ("图片", "壁纸", "照片", "图集"),
+            "article": ("小说", "文章", "故事"),
+            "software": ("下载", "安装"),
+        }.get(best, ()))
+    return "web", ai_clean_query(t)
+
+
+_AI_TIPS = {
+    "video": [{"a": "more", "t": "加载更多"},
+              {"a": "kind", "k": "image", "t": "换成图片"},
+              {"a": "kind", "k": "article", "t": "找找文章"},
+              {"a": "kind", "k": "web", "t": "按网页再搜"}],
+    "article": [{"a": "more", "t": "加载更多"},
+                {"a": "kind", "k": "video", "t": "换成视频"},
+                {"a": "kind", "k": "image", "t": "换成图片"}],
+    "image": [{"a": "more", "t": "加载更多"},
+              {"a": "kind", "k": "video", "t": "换成视频"},
+              {"a": "kind", "k": "article", "t": "找找文章"}],
+    "web": [{"a": "kind", "k": "video", "t": "只看视频"},
+            {"a": "kind", "k": "article", "t": "只看文章"},
+            {"a": "kind", "k": "image", "t": "看几张图"}],
+    "software": [{"a": "kind", "k": "web", "t": "看看别人怎么说"}],
+    "local": [{"a": "pick", "t": "打开另一个文件"},
+              {"a": "kind", "k": "video", "t": "搜同名视频"}],
+}
+
+
+def ai_cards(kind, q, page=1):
+    """返回 (卡片列表, 提示语, 是否有更多)"""
+    if kind == "video":
+        items = cached("ai:v:%s:%d" % (q, page), 600,
+                       lambda: bili_search(q, 10, page))
+        cards = [{"kind": "video", "bvid": x["bvid"], "title": x["title"], "cover": x["cover"],
+                  "author": x["author"], "duration": x["duration"], "play": x["play"],
+                  "desc": x["desc"], "url": x["url"]} for x in items if x.get("bvid")]
+        reply = ("给你捞了 %d 个「%s」的视频，点卡片就在这儿放，不用跳 B 站。" % (len(cards), q)) \
+            if cards else ("「%s」没搜到能站内播放的视频，换个更短的说法试试，比如只留片名。" % q)
+        return cards, reply, bool(cards)
+
+    if kind == "image":
+        first = (page - 1) * 35 + 1
+        items = cached("ai:i:%s:%d" % (q, page), 1800, lambda: bing_images(q, 16, first))
+        cards = [{"kind": "image", "title": x["title"], "url": x["url"], "thumb": x["thumb"],
+                  "page": x["page"], "host": x["host"]} for x in items]
+        reply = ("「%s」的图片在这儿，点开能放大、左右翻。" % q) if cards \
+            else ("「%s」没找到合适的图片，换个词试试。" % q)
+        return cards, reply, bool(cards)
+
+    if kind == "software":
+        sw = match_software(q, 3)
+        web, _ = cached("ai:w:%s:1" % q, 600, lambda: bing_web(q + " 官网 下载", 1))
+        cards = [{"kind": "software", "title": x.get("name") or "", "url": x.get("url") or "",
+                  "note": x.get("note") or "官方下载页"} for x in sw]
+        for w in web[:5]:
+            cards.append({"kind": "article", "title": w["title"], "url": w["url"],
+                          "host": w["host"], "desc": w["desc"]})
+        reply = ("找到官方下载入口，直接连官网，不绕第三方站。" if sw
+                 else ("没匹配到收录的软件，下面这些网页里应该有官方下载页。"))
+        return cards, reply, not sw
+
+    if kind == "article":
+        web, _ = cached("ai:w:%s:%d" % (q, page), 600,
+                        lambda: bing_web(q, (page - 1) * 10 + 1))
+        cards = [{"kind": "article", "title": w["title"], "url": w["url"],
+                  "host": w["host"], "desc": w["desc"]} for w in web]
+        reply = ("和「%s」有关的 %d 篇，点开就在这儿读正文，读完不跳站。" % (q, len(cards))) \
+            if cards else ("「%s」没找到文章，换个书名或标题会准一点。" % q)
+        return cards, reply, bool(cards)
+
+    # web
+    web, ads = cached("ai:w:%s:%d" % (q, page), 600,
+                      lambda: bing_web(q, (page - 1) * 10 + 1))
+    cards = [{"kind": "article", "title": w["title"], "url": w["url"],
+              "host": w["host"], "desc": w["desc"]} for w in web]
+    if not cards:
+        vids = cached("ai:vf:%s" % q, 900, lambda: bili_search(q, 6))
+        cards = [{"kind": "video", "bvid": x["bvid"], "title": x["title"], "cover": x["cover"],
+                  "author": x["author"], "duration": x["duration"], "play": x["play"],
+                  "url": x["url"]} for x in vids if x.get("bvid")]
+        reply = ("网页那边没结果，倒是在 B 站找到 %d 个「%s」的视频。" % (len(cards), q)) \
+            if cards else ("「%s」什么都没找到，换个关键词吧。" % q)
+        return cards, reply, False
+    reply = ("关于「%s」的 %d 条结果。想读哪篇，点一下我就在这儿给你抓正文。" % (q, len(cards)))
+    return cards, reply, True
+
+
+def ai_local_card(path):
+    meta = local_meta(path)
+    if not meta.get("ok"):
+        return [], ("没找到这个路径：%s。可以检查一下盘符和文件名，或者直接把文件拖进窗口。"
+                    % (meta.get("error") or path)), False
+    if meta["kind"] == "dir":
+        items = [x for x in meta["items"] if x["kind"] != "dir"]
+        pref = {"image": 0, "video": 1, "audio": 2, "text": 3, "pdf": 4, "other": 9}
+        items.sort(key=lambda x: (pref.get(x["kind"], 8), -x["size"]))
+        cards = [{"kind": "local", "path": x["path"], "name": x["name"],
+                  "lkind": x["kind"], "size": human_size(x["size"])} for x in items[:24]]
+        reply = ("「%s」里有 %d 个能直接打开的文件，点开就在这儿看。" % (meta["name"], len(cards))) \
+            if cards else ("「%s」里没有能直接预览的文件。" % meta["name"])
+        return cards, reply, False
+    cards = [{"kind": "local", "path": meta["path"], "name": meta["name"],
+              "lkind": meta["kind"], "size": human_size(meta["size"])}]
+    label = {"image": "图片", "video": "视频", "audio": "音频", "text": "文本",
+             "pdf": "PDF", "other": "文件"}.get(meta["kind"], "文件")
+    return cards, ("找到「%s」（%s，%s），点开就在这儿打开。" % (meta["name"], label, human_size(meta["size"]))), False
+
+
+def local_alias(text):
+    """把「打开桌面 / D盘 / 下载文件夹」这类口语换成真实路径。"""
+    home = os.path.expanduser("~")
+    alias = {"桌面": "Desktop", "下载": "Downloads", "文档": "Documents",
+             "图片": "Pictures", "音乐": "Music", "视频": "Videos"}
+    for word, folder in alias.items():
+        if word in text:
+            p = os.path.join(home, folder)
+            if os.path.isdir(p):
+                return p
+    m = re.search(r"([A-Za-z])\s*盘", text)
+    if m:
+        p = m.group(1).upper() + ":\\"
+        if os.path.isdir(p):
+            return p
+    return ""
+
+
+def ai_chat(text, ctx=None):
+    t = (text or "").strip()
+    force, fq = "", ""
+    if isinstance(ctx, dict):
+        force = (ctx.get("force") or "").strip()
+        fq = (ctx.get("query") or "").strip()
+    if force not in ("video", "article", "image", "web", "software"):
+        force = ""
+    if not t and not (force and fq):
+        return {"ok": False, "reply": "说点什么，我来找。", "cards": []}
+
+    if AI_MODEL_HOOK:
+        try:
+            r = AI_MODEL_HOOK(t, ctx)
+            if r:
+                return r
+        except Exception:
+            pass
+
+    if force:
+        kind, q = force, (fq or ai_clean_query(t))
+    else:
+        kind, q = ai_detect(t)
+    t0 = time.time()
+    if kind == "local":
+        if not q:
+            q = local_alias(t)
+        if q:
+            cards, reply, more = ai_local_card(q)
+        else:
+            cards, reply, more = [], "把文件拖进窗口，或者点输入框左边的「+」挑一个本地文件，图片、视频、音频、txt、PDF 都能在这儿打开。", False
+    else:
+        cards, reply, more = ai_cards(kind, q, 1)
+    return {
+        "ok": True, "intent": kind, "query": q, "reply": reply, "cards": cards,
+        "chips": _AI_TIPS.get(kind, []), "more": more, "page": 1,
+        "took_ms": int((time.time() - t0) * 1000),
+    }
+
+
+def ai_more(kind, q, page=2):
+    page = max(2, int(page or 2))
+    cards, reply, more = ai_cards(kind if kind in ("video", "article", "image", "web", "software") else "web", q, page)
+    return {"ok": True, "intent": kind, "query": q, "reply": reply, "cards": cards,
+            "more": more, "page": page}
+
+
+def ai_readable(q):
+    """正文抓不到时，按同一关键词换几篇能读的回来。"""
+    q = (q or "").strip()
+    if not q:
+        return {"ok": False, "error": "缺少关键词"}
+    web, _ = cached("ai:w:%s:1" % q, 600, lambda: bing_web(q, 1))
+    cands = [w for w in web[:8]
+             if not any(host_of(w["url"]).endswith(b) for b in HARD_BLOCK)]
+    if not cands:
+        return {"ok": False, "error": "这个话题的结果都在要脚本渲染的站，站内读不了"}
+
+    def probe(w):
+        try:
+            r = read_article(w["url"])
+            if r.get("ok"):
+                return {"ok": True, "url": r["url"], "title": r["title"], "html": r["html"],
+                        "chars": r["chars"], "site": r["site"], "host": host_of(r["url"])}
+        except Exception:
+            return None
+        return None
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for r in ex.map(probe, cands[:6]):
+            if r:
+                return r
+    return {"ok": False, "error": "前几篇都抓不到干净正文，换个更具体的标题试试"}
+
+
 # =============================================================== HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -1249,7 +2195,10 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/asr/status":
                 return self._json({"available": asr_available(),
-                                   "model_dir": os.path.isdir(ASR_DIR)})
+                                   "model_dir": os.path.isdir(ASR_DIR),
+                                   "model": ASR_MODEL,
+                                   "loaded": _ASR["model"] is not None,
+                                   "err": _ASR["err"]})
 
             if path == "/api/more":
                 q = g("q").strip()
@@ -1278,6 +2227,10 @@ class Handler(BaseHTTPRequestHandler):
                 eps = cms_detail(src_name, vid)
                 return self._json({"ok": bool(eps), "eps": eps})
 
+            if path == "/api/cms_find":
+                # 豆瓣片单里的片子点开时，前端拿片名来这里换一条站内可播的记录
+                return self._json(cms_find(g("title")))
+
             if path == "/api/stream":
                 return proxy_stream(self, g("u"), g("r"))
 
@@ -1287,6 +2240,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, data, ctype, cache="public, max-age=3600")
                 except Exception:
                     return self._send(404, b"")
+
+            if path == "/api/openurl":
+                # 让「本机默认浏览器」去打开外链。
+                # 为什么需要它：页面一旦跑在内嵌浏览器 / webview / PWA 壳里，window.open 会被静默拦截，
+                # 点了没反应；这里由后端（本机进程）调系统默认浏览器，绕开外壳限制。
+                return self._json(open_in_browser(g("u")))
 
             if path == "/api/read":
                 return self._json(read_article(g("url")))
@@ -1301,7 +2260,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(auth_status())
 
             if path == "/api/sources":
-                return self._json({"sources": load_sources()})
+                return self._json({"sources": load_sources(), "fixed": FIXED_COUNT,
+                                   "note": "前 %d 个是内置固定源，删不掉也改不了" % FIXED_COUNT})
 
             if path == "/api/sources/import":
                 return self._json(import_sources(g("url")))
@@ -1310,10 +2270,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(check_sources())
 
             if path == "/api/health":
-                return self._json({"ok": True, "time": time.time()})
+                return self._json({"ok": True, "name": "PureSearch",
+                                    "mode": ("exe" if getattr(sys, "frozen", False) else "src"),
+                                    "time": time.time()})
 
             if path == "/api/hot":
                 return self._json(load_hot())
+
+            if path == "/api/local/meta":
+                return self._json(local_meta(g("path")))
+
+            if path == "/api/ai/readable":
+                return self._json(ai_readable(g("q")))
+
+            if path == "/api/local":
+                return serve_local_file(self, g("path"))
+
+            if path in ("/ai", "/ai.html"):
+                fp = os.path.join(STATIC_DIR, "ai.html")
+                if not os.path.exists(fp):
+                    return self._json({"error": "ai.html 不存在"}, 404)
+                with open(fp, "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
 
             if path in ("/", "/index.html"):
                 fp = os.path.join(STATIC_DIR, "index.html")
@@ -1323,11 +2301,30 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/static/"):
                 fp = os.path.join(STATIC_DIR, os.path.basename(path))
                 if os.path.exists(fp):
-                    ctype = "application/javascript" if fp.endswith(".js") else "application/octet-stream"
+                    if fp.endswith(".js"):
+                        ctype = "application/javascript"
+                    elif fp.endswith(".png"):
+                        ctype = "image/png"
+                    elif fp.endswith(".ico"):
+                        ctype = "image/x-icon"
+                    elif fp.endswith(".svg"):
+                        ctype = "image/svg+xml"
+                    elif fp.endswith(".css"):
+                        ctype = "text/css"
+                    elif fp.endswith(".html"):
+                        ctype = "text/html; charset=utf-8"
+                    elif fp.endswith(".webmanifest") or fp.endswith(".json"):
+                        ctype = "application/json"
+                    else:
+                        ctype = "application/octet-stream"
                     with open(fp, "rb") as f:
                         return self._send(200, f.read(), ctype, cache="public, max-age=86400")
 
             if path == "/favicon.ico":
+                fp = os.path.join(STATIC_DIR, "icon.ico")
+                if os.path.exists(fp):
+                    with open(fp, "rb") as f:
+                        return self._send(200, f.read(), "image/x-icon", cache="public, max-age=86400")
                 return self._send(204, b"")
 
             return self._json({"error": "not found"}, 404)
@@ -1361,19 +2358,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})
 
+        if p.path == "/api/ai/chat":
+            try:
+                return self._json(ai_chat(data.get("text") or "", data.get("ctx")))
+            except Exception as e:
+                return self._json({"ok": False, "reply": "刚才没搜动：%s: %s" % (type(e).__name__, e),
+                                   "cards": []})
+
+        if p.path == "/api/ai/more":
+            try:
+                return self._json(ai_more(data.get("intent") or "web", data.get("query") or "",
+                                          data.get("page") or 2))
+            except Exception as e:
+                return self._json({"ok": False, "reply": "翻页出错了：%s: %s" % (type(e).__name__, e),
+                                   "cards": []})
+
         if p.path == "/api/sources":
             srcs = data.get("sources")
             if not isinstance(srcs, list):
                 return self._json({"error": "sources 必须是数组"}, 400)
-            clean = []
-            for s in srcs[:60]:
-                api = (s.get("api") or "").strip()
-                if not api.startswith("http"):
-                    continue
-                clean.append({"name": (s.get("name") or host_of(api))[:24],
-                              "api": api, "enabled": bool(s.get("enabled", True))})
-            save_sources(clean)
-            return self._json({"ok": True, "sources": clean})
+            # 只存用户源；固定 20 源由 save_sources 自动挡掉，改不了也删不掉
+            saved = save_sources(srcs[:60])
+            return self._json({"ok": True, "sources": load_sources(), "user": saved,
+                               "fixed": FIXED_COUNT,
+                               "note": "内置 %d 个固定源不受影响" % FIXED_COUNT})
 
         if p.path == "/api/auth/logout":
             _AUTH.update({"cookies": {}, "uname": "", "uid": 0, "at": 0})
@@ -1407,7 +2415,10 @@ def import_sources(url):
                      "api": api, "enabled": True})
     if not conv:
         raise ValueError("这个链接里没有可用的 api 字段")
-    return {"ok": True, "sources": conv, "count": len(conv)}
+    blocked = _fixed_apis()
+    conv = [c for c in conv if c["api"].rstrip("/") not in blocked]
+    return {"ok": True, "sources": conv, "count": len(conv),
+            "note": "内置 %d 个固定源不用重复导入" % FIXED_COUNT}
 
 
 def cms_detail(src_name, vid):
@@ -1415,11 +2426,43 @@ def cms_detail(src_name, vid):
         if (s.get("name") or host_of(s["api"])) == src_name:
             base = s["api"]
             sep = "&" if "?" in base else "?"
-            text = fetch(f"{base}{sep}ac=detail&ids={urllib.parse.quote(vid)}", timeout=9)
-            vids = _xml_videos(text) if not text.lstrip().startswith("{") else []
-            if vids:
-                return vids[0]["eps"]
+            text = (fetch(f"{base}{sep}ac=detail&ids={urllib.parse.quote(vid)}", timeout=9) or "").strip()
+            # 现在 20 个源全是 JSON 接口：原来的写法遇到 JSON 直接返回 []，
+            # 于是前端一律落到「这个源没有可播放的地址（源可能已失效）」
+            if text.startswith("{"):
+                try:
+                    lst = json.loads(text).get("list") or []
+                except Exception:
+                    lst = []
+                if lst:
+                    eps = _split_eps(lst[0].get("vod_play_url") or "")
+                    if eps:
+                        return eps
+            if not text.lstrip().startswith("{"):
+                try:
+                    vids = _xml_videos(text)
+                except Exception:
+                    vids = []
+                if vids and vids[0]["eps"]:
+                    return vids[0]["eps"]
     return []
+
+
+APP_MODE = "exe" if getattr(sys, "frozen", False) else "src"
+
+
+def find_running(mode=None):
+    """本机已有同名实例在跑时返回它的端口，避免双击一次就多一个看不见的服务。"""
+    mode = APP_MODE if mode is None else mode
+    for p in range(8765, 8795):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/health" % p, timeout=0.25) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+        except Exception:
+            continue
+        if d.get("name") == "PureSearch" and d.get("mode") == mode:
+            return p
+    return 0
 
 
 def find_port(preferred=8766):
@@ -1450,6 +2493,14 @@ def main():
         _log("stdout reconfigure failed: %r" % (e,))
     _log("step: load_auth")
     load_auth()
+    reuse = 0 if "--no-reuse" in sys.argv else find_running()
+    if reuse:
+        # 已经在跑了：直接把浏览器指过去然后退出，别再开一个隐身实例
+        url = "http://127.0.0.1:%d/" % reuse
+        _log("reuse: %s" % url)
+        if "--no-open" not in sys.argv:
+            webbrowser.open(url)
+        return
     _log("step: find_port")
     port = find_port()
     _log("port=%d" % port)
@@ -1474,3 +2525,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

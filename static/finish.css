@@ -1,0 +1,43 @@
+/* 纯净搜索 · 搜索完成收尾特效（一次性，播完即走） */
+
+/* 结果卡片错峰入场 */
+.ps-card{opacity:0; transform:translateY(12px) scale(.985);
+  animation:psCardIn .46s cubic-bezier(.2,.8,.25,1) forwards; animation-delay:calc(var(--psd,0) * 1ms)}
+@keyframes psCardIn{to{opacity:1; transform:none}}
+
+/* 结果区扫光：一道斜向高光从左到右掠过 */
+.psLayer{position:absolute; inset:0; pointer-events:none; overflow:hidden; z-index:2; border-radius:inherit}
+.psLayer .band{position:absolute; top:-12%; bottom:-12%; width:38%; left:-40%;
+  background:linear-gradient(100deg,transparent 0%,rgba(255,255,255,.52) 42%,rgba(255,180,214,.42) 52%,transparent 100%);
+  filter:blur(2px); transform:skewX(-12deg); animation:psBand .95s cubic-bezier(.3,.7,.3,1) forwards}
+html[data-theme="dark"] .psLayer .band{
+  background:linear-gradient(100deg,transparent 0%,rgba(255,255,255,.20) 42%,rgba(255,157,196,.24) 52%,transparent 100%)}
+@keyframes psBand{0%{left:-46%; opacity:0}14%{opacity:1}100%{left:104%; opacity:0}}
+
+/* 顶部状态药丸弹一下 */
+@keyframes psPop{0%{transform:scale(.9); opacity:.5}52%{transform:scale(1.06)}100%{transform:none; opacity:1}}
+.ps-pop{animation:psPop .5s cubic-bezier(.2,.9,.3,1.1) both}
+
+/* 行内小提示：已找到 N 条 */
+.psFlag{position:absolute; right:14px; top:10px; z-index:3; pointer-events:none;
+  display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border-radius:999px;
+  font-size:11.5px; color:#fff; letter-spacing:.02em;
+  background:linear-gradient(120deg,#d9548f,#8b6ef0); box-shadow:0 8px 20px rgba(217,84,143,.28);
+  opacity:0; transform:translateY(-6px); animation:psFlag 1.9s ease forwards}
+@keyframes psFlag{
+  0%{opacity:0; transform:translateY(-6px) scale(.94)}
+  18%{opacity:1; transform:none}
+  78%{opacity:1}
+  100%{opacity:0; transform:translateY(-4px)}
+}
+
+/* AI 页图片格入场 */
+.imgrid.ps-grid{display:grid}
+.imgrid.ps-grid .imgcell{opacity:0; transform:scale(.96);
+  animation:psCellIn .5s cubic-bezier(.2,.8,.25,1) forwards; animation-delay:calc(var(--psd,0) * 1ms)}
+@keyframes psCellIn{to{opacity:1; transform:none}}
+
+@media (prefers-reduced-motion: reduce){
+  .ps-card,.imgrid.ps-grid .imgcell{animation:none !important; opacity:1 !important; transform:none !important}
+  .psLayer .band,.psFlag{animation:none !important; display:none}
+}

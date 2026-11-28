@@ -1,11 +1,11 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>纯净搜索</title>
-<link rel="icon" type="image/png" href="/static/icon-256.png">
-<link rel="apple-touch-icon" href="/static/icon-256.png">
+<link rel="icon" type="image/png" href="/static/icon-256.png?v=3">
+<link rel="apple-touch-icon" href="/static/icon-256.png?v=3">
 <style>
   :root{
     --bg:#f7f8fa; --panel:#fff; --panel2:#f2f3f5; --text:#16181d; --sub:#6b7280;
@@ -116,6 +116,15 @@
   .thumb{position:relative;aspect-ratio:16/9;background:var(--panel2);overflow:hidden}
   .thumb img{width:100%;height:100%;object-fit:cover;display:block}
   .thumb.noimg{background:color-mix(in srgb,var(--brand) 14%,var(--panel2))}
+/* 无封面时的渐变占位块（色相按标题算，同一部剧每次颜色一致） */
+.thumb .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:3px;background:linear-gradient(140deg,var(--ph1,#ff9ad5),var(--ph2,#8b6cf0));color:#fff;
+  font-size:22px;font-weight:700;letter-spacing:1px;text-shadow:0 2px 12px rgba(0,0,0,.28)}
+.thumb .ph span{position:relative;z-index:1}
+.thumb .ph em{position:relative;z-index:1;font-style:normal;font-size:10px;font-weight:500;
+  letter-spacing:0;opacity:.85;max-width:86%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thumb .ph::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(120% 90% at 16% 12%,rgba(255,255,255,.22),transparent 62%)}
   .dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.76);color:#fff;font-size:11px;padding:1px 5px;border-radius:5px}
   .vsrc{position:absolute;left:6px;top:6px;background:rgba(251,114,153,.94);color:#fff;font-size:10.5px;padding:1px 6px;border-radius:5px;max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .vsrc.cms{background:rgba(77,107,254,.94)}
@@ -129,12 +138,51 @@
 
   /* 影视 */
   .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(126px,1fr));gap:14px}
+
+/* ---------- 图片栏：CSS 多列瀑布流（零 JS 布局，加载新图不触发整页重排） ---------- */
+.masonry{column-count:5;column-gap:12px}
+@media(max-width:1180px){.masonry{column-count:4}}
+@media(max-width:820px){.masonry{column-count:3}}
+@media(max-width:520px){.masonry{column-count:2}}
+.mitem{margin:0 0 12px;break-inside:avoid;-webkit-column-break-inside:avoid;border-radius:12px;overflow:hidden;
+  background:var(--panel2);cursor:zoom-in;position:relative;line-height:0}
+.mitem img{display:block;width:100%;height:auto;background:var(--panel2);
+  transition:transform .25s ease;transform:translateZ(0)}
+.mitem:hover img{transform:scale(1.03)}   /* 只动 transform/opacity，不触发重排 */
+.mitem.noimg{height:120px;line-height:1.6}
+/* ---------- 原生 Lightbox（无第三方库，无 blur/大阴影） ---------- */
+.lb{position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;gap:6px;
+  background:rgba(8,9,12,.955);opacity:0;pointer-events:none;transition:opacity .22s ease}
+.lb.on{opacity:1;pointer-events:auto}
+.lbfig{margin:0;display:flex;flex-direction:column;align-items:center;gap:10px;max-width:94vw}
+.lbfig img{max-width:94vw;max-height:80vh;object-fit:contain;border-radius:10px;background:#0000;
+  opacity:.6;transition:opacity .2s ease}
+.lb.on .lbfig img{opacity:1}
+.lbfig figcaption{color:#aeb4be;font-size:12px;max-width:88vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lb button{width:44px;height:44px;flex:0 0 auto;border-radius:50%;border:0;cursor:pointer;font-size:19px;
+  color:#fff;background:rgba(255,255,255,.12);transition:background .18s ease}
+.lb button:hover{background:rgba(255,255,255,.24)}
+.lb .lbx{position:absolute;top:16px;right:16px;width:38px;height:38px;font-size:15px}
+/* 外链兜底提示条：新窗口被拦截时告诉用户发生了什么（无 blur / 无大阴影） */
+.pstoast{position:fixed;left:50%;bottom:38px;transform:translate(-50%,10px);z-index:120;
+  max-width:78vw;padding:9px 16px;border-radius:10px;font-size:12.5px;line-height:1.5;
+  background:var(--panel);color:var(--text);border:1px solid var(--line);
+  opacity:0;pointer-events:none;transition:opacity .2s ease,transform .2s ease}
+.pstoast.on{opacity:1;transform:translate(-50%,0)}
+
+.lbfoot{position:absolute;bottom:14px;left:0;right:0;text-align:center;color:#8d939d;font-size:11px}
   .fcard{display:block;cursor:pointer}
   .fcard:hover{transform:translateY(-2px);transition:.18s}
   .poster{aspect-ratio:2/3;border-radius:11px;overflow:hidden;background:var(--panel2);box-shadow:var(--shadow)}
+.poster .fph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(160deg,var(--ph1,#ff9ad5),var(--ph2,#8b6cf0));color:#fff;
+  font-size:26px;font-weight:700;text-shadow:0 2px 12px rgba(0,0,0,.3)}
   .poster img{width:100%;height:100%;object-fit:cover;display:block}
   .fname{font-size:13px;font-weight:500;margin-top:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .fsub{font-size:11.5px;color:var(--sub)}
+.fbadge{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10.5px;
+  background:var(--panel2);color:var(--sub);border:1px solid var(--line);vertical-align:1px}
+.fbadge.on{color:#fff;border-color:transparent;background:linear-gradient(120deg,var(--brand),var(--brand2))}
 
   /* 网页结果 */
   .wres{display:flex;flex-direction:column;gap:2px}
@@ -261,6 +309,12 @@
   .srcrow input[type=text]:focus{border-color:var(--brand)}
   .srcrow .del{background:none;border:none;color:var(--sub);cursor:pointer;font-size:15px}
   .srcrow .del:hover{color:#ef4444}
+  .srcrow.locked{opacity:.86}
+  .srcrow.locked input[type=text]{background:color-mix(in srgb,var(--panel2) 60%,transparent);color:var(--sub);cursor:default}
+  .srcrow .lockTag{font-size:11px;color:var(--brand);border:1px solid color-mix(in srgb,var(--brand) 35%,transparent);
+    border-radius:999px;padding:2px 7px;text-align:center;background:var(--brand-soft)}
+  .srcrow .del.off{opacity:.25;cursor:not-allowed;pointer-events:none}
+  .srcrow .del.off:hover{color:var(--sub)}
   .srcfoot{display:flex;gap:10px;align-items:center;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
   .hint{font-size:12px;color:var(--sub);line-height:1.75;margin-top:12px}
   .hint code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:11.5px}
@@ -351,14 +405,195 @@
     .hero-title{font-size:22px}
     .rail-card{min-width:0}
   }
+
+  /* AI 助手入口：悬浮小图标 + 侧栏入口 */
+  .aiFab{position:fixed;right:22px;bottom:24px;z-index:26;display:flex;align-items:center;gap:8px;
+    padding:10px 15px 10px 10px;border-radius:999px;border:none;cursor:pointer;color:#fff;font-weight:550;font-size:13px;
+    background:linear-gradient(120deg,#4d6bfe,#8f7bff);
+    box-shadow:0 10px 26px rgba(77,107,254,.34);transition:transform .16s,box-shadow .16s}
+  .aiFab:hover{transform:translateY(-2px);box-shadow:0 14px 32px rgba(77,107,254,.46)}
+  .aiFab .spark{width:24px;height:24px;border-radius:8px;background:rgba(255,255,255,.22);display:grid;place-items:center;font-size:13px}
+  .aiFab .lbl{letter-spacing:.2px}
+  .tool.ai{color:var(--brand)}
+  .tool.ai:hover{background:var(--brand-soft);color:var(--brand)}
+  @media(max-width:640px){
+    .aiFab{right:14px;bottom:14px;padding:8px;border-radius:50%}
+    .aiFab .lbl{display:none}
+  }
+
+  /* ================= 主题重制：樱粉到夜紫的渐变皮肤 ================= */
+  :root{
+    --bg:#fdf7fb; --panel:rgba(255,255,255,.84); --panel2:rgba(250,240,250,.86);
+    --text:#1d1724; --sub:#6f6679; --line:rgba(148,104,166,.16);
+    --brand:#d9548f; --brand2:#8b6ef0; --brand-soft:rgba(217,84,143,.10);
+    --radius:16px;
+    --shadow:0 2px 6px rgba(120,60,120,.05),0 16px 40px rgba(120,60,120,.07);
+    --ring:0 0 0 3px rgba(217,84,143,.15);
+  }
+  html[data-theme="dark"]{
+    --bg:#131019; --panel:rgba(31,25,40,.80); --panel2:rgba(45,35,58,.72);
+    --text:#f3ecf7; --sub:#a99fb6; --line:rgba(205,165,220,.15);
+    --brand:#ff9dc4; --brand2:#b79cff; --brand-soft:rgba(255,157,196,.13);
+    --shadow:0 2px 6px rgba(0,0,0,.34),0 18px 44px rgba(0,0,0,.34);
+    --ring:0 0 0 3px rgba(255,157,196,.18);
+  }
+  html{background:var(--bg)}
+  body{
+    background-color:var(--bg);
+    background-image:
+      radial-gradient(1200px 640px at 8% -10%, rgba(255,178,212,.50), transparent 62%),
+      radial-gradient(980px 600px at 96% 2%, rgba(178,150,255,.40), transparent 64%),
+      radial-gradient(900px 760px at 46% 112%, rgba(150,196,255,.32), transparent 66%);
+    background-attachment:fixed; background-repeat:no-repeat;
+  }
+  html[data-theme="dark"] body{
+    background-image:
+      radial-gradient(1200px 640px at 6% -12%, rgba(255,120,180,.20), transparent 62%),
+      radial-gradient(1000px 620px at 98% 0%, rgba(140,110,255,.22), transparent 64%),
+      radial-gradient(900px 700px at 44% 114%, rgba(90,120,255,.16), transparent 66%);
+  }
+
+  .sidebar{background:linear-gradient(180deg,rgba(255,255,255,.90),rgba(255,246,251,.74));backdrop-filter:blur(18px);border-right:1px solid var(--line)}
+  html[data-theme="dark"] .sidebar{background:linear-gradient(180deg,rgba(29,23,38,.92),rgba(22,17,30,.80))}
+  .logo{width:32px;height:32px;border-radius:10px;background:linear-gradient(140deg,#ffb6d2,#b79cff);box-shadow:0 6px 16px rgba(217,84,143,.20)}
+  .brand-txt{letter-spacing:.2px}
+  .newbtn{background:linear-gradient(120deg,var(--brand),var(--brand2));border-radius:12px;
+    box-shadow:0 8px 20px rgba(217,84,143,.20);letter-spacing:.3px;transition:.16s}
+  .newbtn:hover{transform:translateY(-1px);filter:brightness(1.04)}
+  .side-label span{color:var(--brand)}
+  .hitem.act{background:linear-gradient(100deg,var(--brand-soft),rgba(139,110,240,.10))}
+
+  .topbar{background:color-mix(in srgb,var(--panel) 82%,transparent)}
+  .searchbox{background:var(--panel);backdrop-filter:blur(12px)}
+  .searchbox:focus-within{border-color:var(--brand);box-shadow:var(--ring)}
+  .go{background:linear-gradient(120deg,var(--brand),var(--brand2));box-shadow:0 6px 16px rgba(217,84,143,.22)}
+  .hero-title{font-weight:700;letter-spacing:.2px}
+  /* 标题不用渐变字，改成品牌色 + 手绘感荧光下划线，少一点“AI 味” */
+  .hero-title em{background:linear-gradient(180deg,transparent 64%,rgba(255,157,191,.42) 64%);
+    -webkit-background-clip:border-box;background-clip:border-box;color:var(--brand);
+    font-weight:800;padding:0 2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  html[data-theme="dark"] .hero-title em{color:#ffc3da;
+    background:linear-gradient(180deg,transparent 64%,rgba(255,157,191,.24) 64%)}
+  .hero-sub{color:var(--sub)}
+  .chip{background:var(--panel);backdrop-filter:blur(10px)}
+  .chip:hover{border-color:transparent;color:#fff;
+    background:linear-gradient(120deg,var(--brand),var(--brand2));box-shadow:0 6px 16px rgba(217,84,143,.20)}
+  .tab.on{background:linear-gradient(120deg,var(--brand),var(--brand2));box-shadow:0 6px 14px rgba(217,84,143,.18)}
+  .pill{background:var(--panel);backdrop-filter:blur(10px)}
+  .vcard,.wcard,.gcell,.fcard,.rail-card{background:var(--panel);backdrop-filter:blur(10px)}
+  .vcard:hover,.wcard:hover{transform:translateY(-2px)}
+  .sec-title{font-weight:650}
+
+  /* 侧栏「对话搜索」入口 + 悬浮小球 */
+  .tool-ava{width:18px;height:18px;border-radius:6px;overflow:hidden;display:inline-block;
+    vertical-align:-4px;margin-right:6px;box-shadow:0 2px 6px rgba(217,84,143,.22)}
+  .tool-ava img{width:100%;height:100%;object-fit:cover;display:block}
+  .aiFab{background:linear-gradient(135deg,#ff9dbf,#b79cff);padding:8px 16px 8px 8px;gap:9px;
+    font-weight:600;letter-spacing:.2px;box-shadow:0 12px 28px rgba(217,84,143,.28)}
+  .aiFab:hover{box-shadow:0 16px 34px rgba(217,84,143,.36)}
+  .aiFab .spark{width:30px;height:30px;border-radius:9px;background:transparent;overflow:hidden;
+    box-shadow:0 2px 8px rgba(60,20,60,.14);font-size:0}
+  .aiFab .spark img{width:100%;height:100%;object-fit:cover;display:block}
+  .tool.ai .tool-ava{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;
+    overflow:hidden;flex:none;margin-right:6px;vertical-align:middle}
+  .tool.ai .tool-ava img{width:100%;height:100%;object-fit:cover;display:block}
+
+  /* ================= 左右侧栏折叠（宽度过渡 + 内部定宽 + clip 裁切） ================= */
+  :root{ --collapse-ms:280ms; --collapse-ease:cubic-bezier(.4,0,.2,1); }
+
+  /* 左栏外壳负责变窄，.sb-inner 永远是 236px：文字不会随外壳收缩被重新折行 */
+  .sidebar{padding:0}
+  .sb-clip{width:100%;height:100%;overflow:hidden}
+  .sb-inner{width:236px;height:100%;display:flex;flex-direction:column;gap:10px;padding:16px 12px}
+  .sb-handle{display:none;position:absolute;right:-13px;top:50%;width:26px;height:58px;
+    transform:translateY(-50%);border:1px solid var(--line);border-left:0;border-radius:0 13px 13px 0;
+    background:var(--panel);color:var(--brand);cursor:pointer;place-items:center;padding:0;z-index:5;
+    box-shadow:6px 0 18px rgba(120,60,120,.10)}
+  .sb-handle .chev{display:block;font-size:15px;line-height:1;transition:transform var(--collapse-ms) var(--collapse-ease)}
+  .sb-handle:hover{color:var(--brand);border-color:var(--brand)}
+  body.sb-collapsed .sb-handle .chev{transform:rotate(180deg)}
+
+  /* 箭头的底色稍微做厚一点，避免在浅粉底上糊成一片 */
+  .sb-handle,.rail-handle{background:linear-gradient(180deg,rgba(255,255,255,.97),rgba(252,241,249,.93))}
+  html[data-theme="dark"] .sb-handle,html[data-theme="dark"] .rail-handle{background:linear-gradient(180deg,rgba(41,33,52,.96),rgba(31,24,41,.94))}
+  /* 右栏：.rail-shell 变宽窄，.rail-clip 只裁切，.rail 内部仍按 316px 排版 */
+  .rail-shell{position:relative;display:flex;flex-direction:column}
+  .rail-clip{width:100%;height:100%;overflow:clip}
+  .rail-handle{display:none;position:sticky;top:74px;align-self:flex-start;flex:none;
+    margin-left:-26px;margin-bottom:-52px;width:26px;height:52px;
+    border:1px solid var(--line);border-right:0;border-radius:13px 0 0 13px;background:var(--panel);
+    color:var(--brand);cursor:pointer;place-items:center;padding:0;z-index:6;
+    box-shadow:-6px 0 18px rgba(120,60,120,.10)}
+  .rail-handle .chev{display:block;font-size:15px;line-height:1;transition:transform var(--collapse-ms) var(--collapse-ease)}
+  .rail-handle:hover{color:var(--brand);border-color:var(--brand)}
+  body.rail-collapsed .rail-handle .chev{transform:rotate(180deg)}
+
+  @media(min-width:861px){
+    .sb-handle{display:grid;transition:right var(--collapse-ms) var(--collapse-ease),color .18s,border-color .18s}
+    .sidebar{overflow:visible;transition:width var(--collapse-ms) var(--collapse-ease),border-color .28s linear}
+    body.sb-collapsed .sidebar{width:0;border-right-color:transparent}
+    body.sb-collapsed .sb-handle{right:-26px}
+    main{transition:margin-left var(--collapse-ms) var(--collapse-ease)}
+    body.sb-collapsed main{margin-left:0}
+    .rgrid{transition:max-width var(--collapse-ms) var(--collapse-ease)}
+    body.sb-collapsed .rgrid{max-width:1440px}
+  }
+  @media(min-width:1081px){
+    .rgrid{grid-template-columns:minmax(0,1fr) auto;column-gap:26px;
+      transition:column-gap var(--collapse-ms) var(--collapse-ease),max-width var(--collapse-ms) var(--collapse-ease)}
+    .rail-shell{width:316px;align-self:stretch;transition:width var(--collapse-ms) var(--collapse-ease)}
+    .rail{width:316px;min-width:0}
+    .rail-handle{display:grid;transition:margin-left var(--collapse-ms) var(--collapse-ease),color .18s,border-color .18s}
+    body.rail-collapsed .rail-handle{margin-left:0}
+    body.rail-collapsed .rail-shell{width:0}
+    body.rail-collapsed .rgrid{column-gap:0}
+  }
+  @media(max-width:1080px){
+    .rail-shell{width:100%}
+    .rail{width:100%}
+    .rail-clip{height:auto}
+  }
+  /* 折叠动画期间摘掉卡片级毛玻璃：backdrop-filter 是每帧重绘的大头 */
+  body.collapsing .vcard,body.collapsing .wcard,body.collapsing .gcell,body.collapsing .fcard,
+  body.collapsing .rail-card,body.collapsing .chip,body.collapsing .pill,body.collapsing .searchbox{
+    backdrop-filter:none!important
+  }
+  /* ================= 体验优化：淡入 / 骨架屏降级 / 虚拟列表宿主 ================= */
+  @keyframes psFadeIn{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .fadein{animation:psFadeIn .15s ease both}
+  /* 系统开了“减少动态效果”就不做动画，避免前庭不适 */
+  @media(prefers-reduced-motion:reduce){
+    .fadein{animation:none}
+    .sk{animation:none}
+  }
+
+  /* 虚拟列表：宿主只是一个撑高的占位块，真正滚动的窗口绝对定位在里面 */
+  .vg-host{display:block;position:relative}
+  .vg-inner{position:absolute;left:0;right:0;top:0;display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(174px,1fr));gap:14px;
+    will-change:transform;transform:translate3d(0,0,0)}
+  @media(max-width:480px){.vg-inner{grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:10px}}
 </style>
+<link rel="stylesheet" href="/static/splash.css?v=4">
+<link rel="stylesheet" href="/static/finish.css?v=3">
 </head>
 <body>
+<script src="/static/splash.js?v=4"></script>
+<script src="/static/finish.js?v=3"></script>
+<script>window.psSplash({ ms: 1500, once: true });</script>
+<script>
+(function(){try{var b=document.body;
+  if(localStorage.getItem('ps_sb_collapsed')==='1') b.classList.add('sb-collapsed');
+  if(localStorage.getItem('ps_rail_collapsed')==='1') b.classList.add('rail-collapsed');
+}catch(e){}})();
+</script>
 <button class="navbtn" id="navBtn" aria-label="打开菜单">☰</button>
 <div class="sideBack" id="sideBack"></div>
 <aside class="sidebar" id="sidebar">
+  <div class="sb-clip">
+  <div class="sb-inner">
   <div class="brand">
-    <div class="logo"><img src="/static/icon-128.png" alt="纯净搜索"></div>
+    <div class="logo"><img src="/static/icon-128.png?v=3" alt="纯净搜索"></div>
     <div><div class="brand-txt">纯净搜索</div><div class="brand-sub">站内观看 · 无广告</div></div>
   </div>
   <button class="newbtn" id="newBtn">＋ 新搜索</button>
@@ -369,11 +604,15 @@
   <div class="side-label">继续看</div>
   <div class="history" id="progMini"></div>
   <div class="side-tools">
+    <div class="tool ai" id="aiTool"><span class="tool-ava"><img src="/static/icon-64.png?v=3" alt=""></span>对话搜索 · 站内直达</div>
     <div class="tool" id="favBtn">★ 收藏夹</div>
     <div class="tool" id="authBtn"><span class="dot" id="authDot"></span><span id="authTxt">登录 B 站（扫码一次）</span></div>
     <div class="tool" id="srcBtn">⚙ 采集源管理</div>
     <div class="tool" id="themeBtn">◐ 切换主题</div>
   </div>
+  </div>
+  </div>
+  <button class="sb-handle" id="sbToggle" type="button" aria-expanded="true" aria-label="收起侧栏" title="收起/展开侧栏"><span class="chev">‹</span></button>
 </aside>
 
 <main>
@@ -416,10 +655,17 @@
         <div class="meta-line" id="metaLine"></div>
         <div id="content"></div>
       </div>
-      <div class="rail" id="rail"></div>
+      <div class="rail-shell" id="railShell">
+        <button class="rail-handle" id="railToggle" type="button" aria-expanded="true" aria-label="收起右侧面板" title="收起/展开右侧面板"><span class="chev">›</span></button>
+        <div class="rail-clip"><div class="rail" id="rail"></div></div>
+      </div>
     </div>
   </section>
 </main>
+
+<button class="aiFab" id="aiFab" title="对话搜索 · 里面直接看">
+  <span class="spark"><img src="/static/icon-64.png?v=3" alt=""></span><span class="lbl">对话搜索</span>
+</button>
 
 <!-- 播放器 -->
 <div class="mask" id="playerMask">
@@ -535,6 +781,67 @@ function saveHis(q){
   localStorage.setItem("ps_his", JSON.stringify(state.his));
   renderHis();
 }
+
+/* ---------------- 外链打开：统一入口，兼容「新窗口被拦截」的内嵌浏览器 ----------------
+   原来的写法是每个链接各自 target="_blank"：
+   在普通浏览器里没问题，但页面被塞进 webview / 内嵌浏览器 / PWA 外壳时，
+   新窗口请求会被静默拦截——点了跟没点一样，表现出来就是「入口全都打不开」。
+   这里改成先试 window.open，拿不到窗口就退回当前页跳转，并给一句提示。 */
+let _psToastT = 0;
+function psToast(msg, ms){
+  let el = document.getElementById("psToast");
+  if(!el){
+    el = document.createElement("div");
+    el.id = "psToast"; el.className = "pstoast";
+    document.body.appendChild(el);
+  }
+  el.textContent = msg; el.classList.add("on");
+  clearTimeout(_psToastT);
+  _psToastT = setTimeout(()=>{ el.classList.remove("on"); }, ms || 2400);
+}
+function openExt(url, label){
+  url = String(url||"");
+  if(!/^https?:/i.test(url)) return false;
+  let w = null;
+  try{ w = window.open(url, "_blank"); }catch(e){ w = null; }
+  if(w && !w.closed){
+    try{ w.opener = null; }catch(e){}
+    return true;
+  }
+  // ① 新窗口被拦（webview / 内嵌浏览器最常见）：先求后端用「系统默认浏览器」打开，
+  //    这条不依赖外壳是否允许弹窗，本地服务只监听 127.0.0.1，等于替本机拉一次浏览器。
+  psToast((label ? "「"+label+"」" : "") + "新窗口被拦，正在用系统浏览器打开…", 1800);
+  let opened = false;
+  fetch("/api/openurl?u=" + encodeURIComponent(url))
+    .then(r => r.json())
+    .then(j => {
+      if(j && j.ok){ opened = true; return; }
+      // ② 后端也拒绝了（非公网/无默认浏览器）：退回当前页跳转
+      try{ location.assign(url); }catch(e){ try{ location.href = url; }catch(e2){} }
+    })
+    .catch(() => {
+      try{ location.assign(url); }catch(e){}
+    });
+  // ③ 3 秒后还没走成任何一条，就把链接交到手上，别让人干等
+  setTimeout(()=>{
+    if(!opened && document.visibilityState !== "hidden"){
+      try{ navigator.clipboard && navigator.clipboard.writeText(url); }catch(e){}
+      psToast("打不开：" + url.slice(0, 44) + "…（链接已复制，可粘贴到浏览器）", 6000);
+    }
+  }, 3000);
+  return false;
+}
+// 全局兜底：所有 http 外链都走 openExt（中键/⌘/Ctrl/Shift 点击仍交给浏览器原生处理）
+document.addEventListener("click", e => {
+  if(e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest ? e.target.closest('a[href^="http"]') : null;
+  if(!a) return;
+  if(a.dataset.native === "1") return;
+  e.preventDefault();
+  const label = (a.dataset.lb || a.innerText || "").replace(/\s+/g, " ").trim().slice(0, 12);
+  openExt(a.getAttribute("href"), label);
+}, true);
+
 function renderHis(){
   $("#history").innerHTML = state.his.map(q =>
     `<div class="hitem${q===state.q?" act":""}" data-q="${esc(q)}"><span class="hd"></span><span>${esc(q)}</span><span class="hdel" data-hdel="${esc(q)}" title="删除这条记录">×</span></div>`
@@ -559,7 +866,12 @@ const HARD_BLOCK = ["csdn.net","juejin.cn","zhuanlan.zhihu.com","zhihu.com","xia
 function openMask(id){ $(id).classList.add("on"); }
 function closeMask(id){
   $(id).classList.remove("on");
-  if(id==="#playerMask"){ const s=$("#pStage"); s.innerHTML=""; $("#pEps").style.display="none"; $("#pEps").innerHTML=""; }
+  if(id==="#playerMask"){
+    // 【修复】原来只清 innerHTML：hls 的 worker 和 buffer 还在后台跑，<video> 也没断流。
+    stopPlayback();
+    const s=$("#pStage"); s.innerHTML="";
+    $("#pEps").style.display="none"; $("#pEps").innerHTML="";
+  }
 }
 document.addEventListener("click", e => {
   const c = e.target.closest("[data-close]");
@@ -569,10 +881,32 @@ document.querySelectorAll(".mask").forEach(m => {
   m.addEventListener("click", e => { if(e.target===m) closeMask("#"+m.id); });
 });
 document.addEventListener("keydown", e => {
+  // 图片预览优先吃掉键盘：Esc 关、←/→ 翻页，避免和下面的遮罩逻辑抢
+  if(LB.on){
+    if(e.key==="Escape"){ closeLightbox(); e.preventDefault(); return; }
+    if(e.key==="ArrowLeft"){ stepLightbox(-1); e.preventDefault(); return; }
+    if(e.key==="ArrowRight"){ stepLightbox(1); e.preventDefault(); return; }
+  }
   if(e.key==="Escape") document.querySelectorAll(".mask.on").forEach(m=>closeMask("#"+m.id));
 });
 
 /* ---------------- 搜索 ---------------- */
+/* 防抖：停止输入 ms 毫秒后才真正执行；连打键盘只跑最后一次 */
+const SUGGEST_DEBOUNCE = 300;   // 联想请求/渲染的等待时间
+const VIRTUAL_MIN = 80;         // 视频超过这个条数才启用虚拟列表
+function debounce(fn, ms){
+  let t = null;
+  const d = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+  d.cancel = () => clearTimeout(t);
+  return d;
+}
+/* 0.15s 淡入：切 tab / 新结果进来时不会“啪”地一下换掉 */
+function retriggerFade(el){
+  if(!el) return;
+  el.classList.remove("fadein");
+  void el.offsetWidth;          // 读一次布局，让动画可以重播
+  el.classList.add("fadein");
+}
 async function runSearch(q, tab){
   q = (q||"").trim();
   if(!q){
@@ -615,6 +949,14 @@ async function runSearch(q, tab){
     if(t && (c[t]||0) >= 3){ state.tab = t; renderTabs(); }
   }
   renderAll();
+  // 搜索收尾：卡片错峰入场 + 结果区扫光 + 计数闪一下
+  try{
+    if(window.psFinish){
+      const n = (j.video||[]).length + (j.web||[]).length + (j.film||[]).length +
+                (j.code||[]).length + (j.sites||[]).length;
+      window.psFinish({ flag: n ? `已找到 ${n} 条 · 往下看` : null });
+    }
+  }catch(e){}
 }
 function renderLoading(){
   $("#metaLine").innerHTML = `<span class="pill">正在并行搜索…</span>`;
@@ -624,12 +966,13 @@ function renderLoading(){
   $("#content").innerHTML = sk; $("#rail").innerHTML="";
 }
 
-const TABS = [{id:"all",name:"综合"},{id:"video",name:"视频"},{id:"web",name:"网页"},{id:"film",name:"影视"},{id:"code",name:"代码"},{id:"site",name:"网站"}];
+const TABS = [{id:"all",name:"综合"},{id:"video",name:"视频"},{id:"img",name:"图片"},{id:"web",name:"网页"},{id:"film",name:"影视"},{id:"code",name:"代码"},{id:"site",name:"网站"}];
 function counts(){
   const d = state.data||{};
+  // 图片单独成栏，不计入「综合」的条数，避免综合栏数字和实际可见内容对不上
   return { all:(d.web||[]).length+(d.video||[]).length+(d.film||[]).length+(d.code||[]).length,
-    video:(d.video||[]).length, web:(d.web||[]).length, film:(d.film||[]).length,
-    code:(d.code||[]).length, site:(d.sites||[]).length };
+    video:(d.video||[]).length, img:(d.images||[]).length, web:(d.web||[]).length,
+    film:(d.film||[]).length, code:(d.code||[]).length, site:(d.sites||[]).length };
 }
 function renderTabs(){
   const c = counts();
@@ -764,20 +1107,50 @@ function renderProgress(){
 }
 
 /* ---------------- 结果渲染 ---------------- */
+/* 无封面兜底：渐变底 + 标题首字，色相由标题哈希决定（同一部片颜色稳定） */
+function hueOf(s){
+  let h = 0;
+  for(const ch of String(s)) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return h;
+}
+function coverFallback(title, source){
+  const t = String(title || "").trim();
+  const unknown = !t || t === "未知标题";
+  // 没标题时不要显示「未」这种没信息量的字，退一步用源名首字（“无尽资源”→“无”）
+  const ch = unknown ? (Array.from(String(source || "").trim())[0] || "▶") : Array.from(t)[0];
+  const h = 265 + (hueOf(t || source || "x") % 60);   // 锁在 265~325：紫→粉，和站点皮肤同一色系
+  return `<div class="ph" style="--ph1:hsl(${h} 66% 57%);--ph2:hsl(${h + 28} 58% 42%)">
+      <span>${esc(ch)}</span>
+      ${unknown && source ? `<em>${esc(source)}</em>` : ""}
+    </div>`;
+}
+/* 图片加载失败时也退回渐变块，而不是留一块白 */
+function thumbFallback(img){
+  const box = img.parentNode, t = img.dataset.t || "", s = img.dataset.s || "";
+  img.remove();
+  box.classList.add("noimg");
+  box.insertAdjacentHTML("afterbegin", coverFallback(t, s));
+}
+
 function videoItem(v, i){
-  const playable = v.playable;
-  const srcTag = v.source === "B站" ? "B站" : (v.source||"源");
+  const srcTag = v.source === "B站" ? "B站" : (v.source || "源");
+  const title = (v.title || v.name || "").trim() || "未知标题";   // ← 标题兜底
+  const cover = v.cover || v.pic || "";                            // ← 兼容未清洗的旧数据
+  const metaL = (v.author || v.note || "").trim();
+  const metaR = (v.play || "").trim();
   return `<div class="vcard" data-vidx="${i}">
-    <button class="star${isFav("v", v.bvid||v.title)?" on":""}" data-fv="${i}" title="收藏这个视频">★</button>
-    <div class="thumb${v.cover?"":" noimg"}">
-      ${v.cover?`<img src="${esc(imgUrl(v.cover))}" loading="lazy" onerror="this.remove();this.parentNode.classList.add('noimg')">`:""}
+    <button class="star${isFav("v", v.bvid||title)?" on":""}" data-fv="${i}" title="收藏这个视频">★</button>
+    <div class="thumb${cover?"":" noimg"}">
+      ${cover
+        ? `<img src="${esc(imgUrl(cover))}" data-t="${esc(title)}" data-s="${esc(srcTag)}" ${i<4?`loading="eager" fetchpriority="high"`:`loading="lazy"`} decoding="async" onerror="thumbFallback(this)">`
+        : coverFallback(title, srcTag)}
       <span class="vsrc${v.source==="B站"?"":" cms"}">${esc(srcTag)}</span>
       ${v.duration?`<span class="dur">${esc(v.duration)}</span>`:""}
-      ${playable?`<div class="playbadge"><span>▶</span></div>`:""}
+      ${v.playable?`<div class="playbadge"><span>▶</span></div>`:""}
     </div>
     <div class="vbody">
-      <div class="vtitle">${esc(v.title)}</div>
-      <div class="vmeta"><span class="up">${esc(v.author||v.note||"")}</span><span>${esc(v.play||"")}</span></div>
+      <div class="vtitle">${esc(title)}</div>
+      <div class="vmeta">${metaL||metaR?`<span class="up">${esc(metaL)}</span><span>${esc(metaR)}</span>`:`<span class="up"></span><span></span>`}</div>
     </div>
   </div>`;
 }
@@ -798,13 +1171,102 @@ function webItem(w){
     <button class="star inline${isFav("w", w.url)?" on":""}" data-fw="${esc(encodeURIComponent(w.url))}" title="收藏这条网页">★</button>
   </div>`;
 }
+function posterFallback(img){
+  // 海报 404/防盗链：换成同色系渐变块，避免海报位留白洞
+  const box = img.parentNode, t = img.dataset.t || "";
+  const ch = Array.from(t)[0] || "影";
+  const h = 265 + (hueOf(t || "x") % 60);
+  img.remove();
+  box.insertAdjacentHTML("afterbegin",
+    `<div class="fph" style="--ph1:hsl(${h} 66% 57%);--ph2:hsl(${h+28} 58% 42%)"><span>${esc(ch)}</span></div>`);
+}
 function filmItem(f,i){
-  return `<div class="fcard" data-fidx="${i}">
-    <div class="poster">${f.cover?`<img src="${esc(imgUrl(f.cover))}" loading="lazy" onerror="this.style.display='none'">`:""}</div>
-    <div class="fname">${esc(f.title)}</div>
-    <div class="fsub">${esc(f.type)}${f.year?" · "+esc(f.year):""}</div>
+  // 没有海报就用渐变底 + 首字兜着，别在 2:3 的海报位留个空洞
+  const t = String(f.title||"").trim();
+  const ch = Array.from(t)[0] || "影";
+  const h = 265 + (hueOf(t || "x") % 60);
+  const pic = f.cover
+    ? `<img src="${esc(imgUrl(f.cover))}" data-t="${esc(t)}" loading="lazy" decoding="async" onerror="posterFallback(this)">`
+    : `<div class="fph" style="--ph1:hsl(${h} 66% 57%);--ph2:hsl(${h+28} 58% 42%)"><span>${esc(ch)}</span></div>`;
+  return `<div class="fcard" data-fidx="${i}" title="${esc(f.title||'')}">
+    <div class="poster">${pic}</div>
+    <div class="fname">${esc(f.title||"未知片名")}</div>
+    <div class="fsub">${esc(f.type||"影视")}${f.year?" · "+esc(f.year):""}${f.rate?" · ★"+esc(f.rate):""}${
+      (f.vidx!=null||f.id)?`<span class="fbadge on">站内可播</span>`:`<span class="fbadge">点开找源</span>`}</div>
   </div>`;
 }
+/* ---------------- 图片栏：瀑布流卡片 + 原生 Lightbox ---------------- */
+function imageItem(m,i){
+  // 缩略图走后端 /api/img 代理（避开 mm.bing.net 的防盗链），懒加载 + 异步解码，一次只拉视口内的几张
+  const t = String(m.title||"图片").trim();
+  return `<figure class="mitem" data-imgix="${i}" title="${esc(t)}">
+    <img src="${esc(imgUrl(m.thumbnail))}" data-t="${esc(t)}" data-s="${esc(m.source||"")}"
+      loading="lazy" decoding="async" onerror="thumbFallback(this)" alt="${esc(t)}">
+  </figure>`;
+}
+
+// Lightbox 状态：只存一份引用数组，不缓存任何 Image/Blob，关掉即释放解码位图
+const LB = { on:false, i:0, list:[], seq:0 };
+function _lbEl(){
+  let el = document.getElementById("lbMask");
+  if(el) return el;
+  el = document.createElement("div");
+  el.id = "lbMask"; el.className = "lb";
+  el.innerHTML = `<button class="lbx" data-lbclose aria-label="关闭">✕</button>
+    <button data-lbstep="-1" aria-label="上一张">‹</button>
+    <figure class="lbfig"><img id="lbImg" alt=""><figcaption id="lbCap"></figcaption></figure>
+    <button data-lbstep="1" aria-label="下一张">›</button>
+    <div class="lbfoot" id="lbFoot"></div>`;
+  // 一个常驻监听（delegation），不在每次打开时重复 addEventListener
+  el.addEventListener("click", e=>{
+    if(e.target.closest("[data-lbclose]") || e.target.id === "lbMask"){ closeLightbox(); return; }
+    const st = e.target.closest("[data-lbstep]");
+    if(st) stepLightbox(+st.dataset.lbstep);
+  });
+  document.body.appendChild(el);
+  return el;
+}
+function _lbShow(){
+  const m = LB.list[LB.i] || {};
+  const box = _lbEl();
+  const img = box.querySelector("#lbImg");
+  // 切换前先把旧位图挂断（src 置空 + 移除），否则浏览器会一直攥着上一张的解码内存
+  img.removeAttribute("src");
+  const my = ++LB.seq;
+  const useProxy = () => { if(my===LB.seq) img.src = imgUrl(m.original || m.thumbnail); };
+  // 优先浏览器直连原图（不经过 Python，省后端内存）；被防盗链挡掉再退回代理
+  img.referrerPolicy = "no-referrer";
+  img.onerror = useProxy;
+  img.src = m.original || m.thumbnail;
+  box.querySelector("#lbCap").textContent = m.title || "";
+  box.querySelector("#lbFoot").innerHTML =
+    `${LB.i+1} / ${LB.list.length} · ${esc(m.source||"")}${m.page?` · <span data-open="${esc(m.page)}" style="cursor:pointer;text-decoration:underline">查看原网页</span>`:""}`;
+  box.classList.add("on");   // 只切 opacity，动画交给合成层
+}
+function openLightbox(i){
+  const list = state.data?.images || [];
+  if(!list.length) return;
+  LB.list = list; LB.on = true;
+  LB.i = Math.min(Math.max(i|0,0), list.length-1);
+  _lbShow();
+}
+function stepLightbox(d){
+  if(!LB.on) return;
+  const n = LB.list.length; if(!n) return;
+  LB.i = (LB.i + d + n) % n;
+  _lbShow();
+}
+function closeLightbox(){
+  if(!LB.on) return;
+  LB.on = false; LB.seq++;                 // 作废还在路上的加载回调
+  const box = document.getElementById("lbMask");
+  if(!box) return;
+  box.classList.remove("on");
+  const img = box.querySelector("#lbImg");
+  if(img){ img.onerror = null; img.removeAttribute("src"); }
+  LB.list = [];                             // 松掉对结果数组的引用，让 GC 能回收
+}
+
 function codeItem(c){
   const [own,name] = (c.name||"").split("/");
   return `<a class="ccard" href="${esc(c.url)}" target="_blank" rel="noopener">
@@ -814,11 +1276,15 @@ function codeItem(c){
   </a>`;
 }
 function siteItem(s){
+  // direct=true 表示 url 就是站点主页（本地目录/检索命中），按钮就不该写"搜「词」"
+  const first = s.direct
+    ? `<a class="slink primary" href="${esc(s.url)}" target="_blank" rel="noopener" title="打开这个站点">打开站点 →</a>`
+    : `<a class="slink primary" href="${esc(s.url)}" target="_blank" rel="noopener" title="带着当前关键词进入该站搜索结果">搜「${esc(trunc(state.q,8))}」→</a>`;
   return `<div class="scard">
     <div class="stop"><div class="sname">${esc(s.name)}</div>${s.tag?`<span class="stag">${esc(s.tag)}</span>`:""}</div>
-    <div class="sdesc">${esc(s.desc)}</div>
+    <div class="sdesc">${esc(s.desc)||"暂无简介"}</div>
     <div class="sacts">
-      <a class="slink primary" href="${esc(s.url)}" target="_blank" rel="noopener" title="带着当前关键词进入该站搜索结果">搜「${esc(trunc(state.q,8))}」→</a>
+      ${first}
       <a class="slink" href="${esc(s.home||s.url)}" target="_blank" rel="noopener">去首页</a>
     </div>
   </div>`;
@@ -848,6 +1314,7 @@ function renderAll(){
 
   const tab = state.tab;
   let html = "";
+  let vlist = null;   // 需要虚拟列表接管的数据（只在「视频」栏、条数很多时赋值）
   if(d.note) html += `<div class="qnote">⚠ ${esc(d.note)}</div>`;
   if((d.software||[]).length) html += swCards(d.software);
   if(tab==="all"||tab==="video"){
@@ -857,13 +1324,28 @@ function renderAll(){
         ? `<span style="font-size:11px;color:var(--sub);font-weight:400">· 先显示 12 条，切到「视频」看全部</span>` : "";
       const pairs = applyVF(d.video.map((v,i)=>({v,i})));
       const limit = tab==="all" ? 12 : 300;
+      const shown = pairs.slice(0, limit);
+      const virtual = shown.length > VIRTUAL_MIN;      // 上百条才虚拟化，日常结果照旧直出
       const grid = pairs.length
-        ? `<div class="vgrid">${pairs.slice(0,limit).map(({v,i})=>videoItem(v,i)).join("")}</div>`
+        ? (virtual ? `<div class="vgrid" id="videoGrid"></div>`
+                   : `<div class="vgrid">${shown.map(({v,i})=>videoItem(v,i)).join("")}</div>`)
         : `<div class="empty">没有符合筛选条件的视频，点「清空条件」看全部</div>`;
+      if(virtual) vlist = shown;
       html += section("视频 <span style='font-size:11px;color:var(--sub);font-weight:400'>点开直接播</span>" + hint, d.video.length,
         videoFilters(d.video.length, pairs.length) + grid, more);
     }else if(tab==="video"){
       html += `<div class="empty">没搜到视频。配一个采集源后，影视内容会多很多。</div>`;
+    }
+  }
+  if(tab==="img"){
+    // 图片单列成栏，不进「综合」：瀑布流一次铺 40 张，全是懒加载，首屏不拉图
+    const imgs = d.images||[];
+    if(imgs.length){
+      const more = `<span class="sec-more" data-open="https://cn.bing.com/images/search?q=${encodeURIComponent(state.q)}">必应图片看更多 →</span>`;
+      html += section(`图片 <span style='font-size:11px;color:var(--sub);font-weight:400'>点开看大图</span>`, imgs.length,
+        `<div class="masonry">${imgs.map(imageItem).join("")}</div>`, more);
+    }else{
+      html += `<div class="empty">没搜到图片，换个更具体的关键词试试。</div>`;
     }
   }
   if(tab==="all"||tab==="film"){
@@ -880,6 +1362,8 @@ function renderAll(){
   }
   if((d.video||[]).length || (d.web||[]).length) html += moreFooter();
   $("#content").innerHTML = html || `<div class="empty">没有结果</div>`;
+  retriggerFade(document.getElementById("content"));
+  if(vlist) window.psVirtualGrid(document.getElementById("videoGrid"), vlist, p => videoItem(p.v, p.i));
 
   let rail = "";
   if((d.sites||[]).length){
@@ -1049,6 +1533,46 @@ async function micToggle(inputId, msgId, btn){
   MIC.timer = setTimeout(()=>{ if(MIC.on) micStop(inputId, msgId, btn); }, 15000);
 }
 let hlsInstance = null;
+/* 播放会话：每次开播生成一个 AbortController，本场的 fetch 和事件监听都挂在它的 signal 上，
+   关掉/换源时一次 abort 全部回收，不会留闭包。playSeq 是令牌，用来丢弃迟到的旧回调。 */
+let playCtl = null;
+let playSeq = 0;
+
+function _killHls(){
+  if(!hlsInstance) return;
+  try{
+    hlsInstance.stopLoad();        // 停止继续拉分片
+    hlsInstance.detachMedia();     // 解除与 <video> 的绑定
+    hlsInstance.destroy();         // 销毁实例（内部 terminate worker、清空 buffer）
+  }catch(e){}
+  hlsInstance = null;
+}
+
+/** 彻底释放一个播放会话：监听器 → worker → 媒体流，一步都不落 */
+function stopPlayback(){
+  if(playCtl){ try{ playCtl.abort(); }catch(e){} playCtl = null; }  // ① 一次性摘掉本场所有监听 + 取消 fetch
+  playSeq++;                                                        // ② 让还在 await 里的旧流程作废
+  const st = $("#pStage");
+  const oldV = st && st.querySelector("video");
+  _killHls();                                                       // ③ worker / buffer / loader 全释放
+  if(oldV){
+    try{
+      oldV.pause();
+      oldV.onerror = oldV.ontimeupdate = oldV.onloadedmetadata = oldV.onended = null;
+      oldV.removeAttribute("src");
+      oldV.load();                                                  // ④ 关键：让解码器丢掉帧缓冲，否则内存不回收
+    }catch(e){}
+  }
+}
+
+/** 开一场新的播放会话：先把上一场清干净，再发新令牌 */
+function newPlaySession(){
+  stopPlayback();
+  playCtl = new AbortController();
+  return { id: playSeq, signal: playCtl.signal };
+}
+const playIsCurrent = id => id === playSeq;
+
 function ensureHls(){
   return new Promise((res,rej)=>{
     if(window.Hls) return res();
@@ -1069,12 +1593,42 @@ function showPlayerError(msg, origin, title, retry){
   const r = $("#perrRetry");
   if(r && retry) r.onclick = () => { r.textContent = "重试中…"; retry(); };
 }
+async function playFilmLookup(f){
+  // 豆瓣片单里的片子没有现成的站内地址：拿片名去 /api/cms_find 现捞一条，然后交给 playItem 播
+  const ss = newPlaySession();          // 【修复】开新会话前先释放上一场（worker/流/监听全部回收）
+  $("#pTitle").textContent = f.title || "影视";
+  $("#pTitle").dataset.bvid = "";
+  $("#pStage").innerHTML = `<div class="perr" style="color:#9aa">正在站内查找「${esc(f.title||"")}」的播放源…</div>`;
+  $("#pBar").innerHTML = ""; $("#pEps").style.display = "none";
+  openMask("#playerMask");
+  try{
+    const resp = await fetch("/api/cms_find?title="+encodeURIComponent(f.title||""), {signal: ss.signal});
+    if(!playIsCurrent(ss.id)) return;                 // 用户已经点了别的片：旧结果丢掉
+    const j = await resp.json();
+    if(!playIsCurrent(ss.id)) return;
+    if(j.ok && j.eps && j.eps.length){
+      playItem({title: j.title || f.title, id: j.id, _src: j.source, eps: j.eps,
+                playable: true, source: j.source, category: "film"});
+      return;
+    }
+    $("#pStage").innerHTML = `<div class="perr">采集源里没找到「${esc(f.title||"")}」的可播地址。
+      <br><span style="color:#9aa">换个片名再试，或者去豆瓣看这部片的介绍。</span></div>`;
+    $("#pBar").innerHTML = f.url
+      ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">去豆瓣看这部片 →</a>`
+      : "";
+  }catch(err){
+    if(err && err.name === "AbortError") return;      // 主动取消，不弹错
+    if(!playIsCurrent(ss.id)) return;
+    $("#pStage").innerHTML = `<div class="perr">查找失败：${esc(err.message)}</div>`;
+  }
+}
 async function playVideo(idx){
   const v = state.data?.video?.[idx];
   if(v) playItem(v);
 }
 async function playItem(v){
   if(!v) return;
+  const ss = newPlaySession();          // 【修复】每次开播都先彻底停掉上一场
   $("#pTitle").textContent = v.title || "播放中";
   $("#pTitle").dataset.bvid = v.bvid || "";
   $("#pStage").innerHTML = `<div class="perr" style="color:#9aa">正在解析播放地址…</div>`;
@@ -1085,7 +1639,8 @@ async function playItem(v){
     const go = async (isRetry) => {
       $("#pStage").innerHTML = `<div class="perr" style="color:#9aa">正在解析播放地址…${isRetry?"（重试）":""}</div>`;
       try{
-        const j = await (await fetch("/api/play?bvid="+encodeURIComponent(v.bvid))).json();
+        const j = await (await fetch("/api/play?bvid="+encodeURIComponent(v.bvid), {signal: ss.signal})).json();
+        if(!playIsCurrent(ss.id)) return;              // 【修复】连点两个视频时，先发的旧响应不许抢屏
         if(!j.ok){ return showPlayerError(j.error||"解析失败，B站可能临时风控", v.url, v.title, () => go(true)); }
         $("#pTitle").textContent = j.title || v.title;
         renderMp4(j.stream, j.backup_stream);
@@ -1093,7 +1648,11 @@ async function playItem(v){
           <span>${j.accept?.length?"可用清晰度："+esc(j.accept.join(" / ")):""}</span>
           <span style="flex:1"></span>
           <a href="${esc(v.url)}" target="_blank" rel="noopener">去 B 站看 →</a>`;
-      }catch(e){ showPlayerError("请求失败："+e.message, v.url, v.title, () => go(true)); }
+      }catch(e){
+        if(e && e.name === "AbortError") return;
+        if(!playIsCurrent(ss.id)) return;
+        showPlayerError("请求失败："+e.message, v.url, v.title, () => go(true));
+      }
     };
     go(false);
     return;
@@ -1103,11 +1662,19 @@ async function playItem(v){
     const go = async () => {
       $("#pStage").innerHTML = `<div class="perr" style="color:#9aa">正在解析播放地址…</div>`;
       try{
-        const j = await (await fetch("/api/cms_play?source="+encodeURIComponent(v._src)+"&id="+encodeURIComponent(v.id))).json();
-        if(!j.ok || !j.eps?.length){ return showPlayerError("这个源没有可播放的地址（源可能已失效）", null, v.title, go); }
-        renderEps(j.eps);
-        playEpisode(j.eps, 0);
-      }catch(e){ showPlayerError("请求失败："+e.message, null, v.title, go); }
+        const j = await (await fetch("/api/cms_play?source="+encodeURIComponent(v._src)+"&id="+encodeURIComponent(v.id),
+                                     {signal: ss.signal})).json();
+        if(!playIsCurrent(ss.id)) return;          // 【修复】旧请求迟到就不许改界面
+        // 详情接口挂了不致命：搜索结果里本来就带了 eps，直接用它起播（少一次往返也更快）
+        const eps = (j.ok && j.eps && j.eps.length) ? j.eps : (v.eps || []);
+        if(!eps.length){ return noSourceHint("源站这次没返回任何剧集地址，通常是接口临时抽风或已失效。", null); }
+        renderEps(eps);
+        playEpisode(eps, 0);
+      }catch(e){
+        if(e && e.name === "AbortError") return;
+        if(!playIsCurrent(ss.id)) return;
+        showPlayerError("请求失败："+e.message, null, v.title, go);
+      }
     };
     go();
     return;
@@ -1118,18 +1685,24 @@ async function playItem(v){
 function unmuteOnTap(video){
   if(!video) return;
   video.muted = true;
-  const un = () => {
-    try{ video.muted = false; video.volume = 1; }catch(e){}
-    $("#pStage").removeEventListener("pointerdown", un);
-  };
-  $("#pStage").addEventListener("pointerdown", un);
+  const un = () => { try{ video.muted = false; video.volume = 1; }catch(e){} };
+  // 【修复】原写法把 pointerdown 绑在 #pStage 上、且只有真被点过才摘除：
+  // 连开 5 个片没点画面，就累积 5 个监听，闭包里全握着旧 video。
+  // 现在绑在 video 自身 + document，并挂到本场的 AbortSignal 上：
+  // 关播放器 / 换源时 stopPlayback() 一次 abort，监听器和闭包一起被回收。
+  const opt = playCtl ? { once:true, signal: playCtl.signal } : { once:true };
+  video.addEventListener("pointerdown", un, opt);
+  if(playCtl) document.addEventListener("pointerdown", un, opt);
 }
 
 function renderMp4(url, backups){
-  $("#pStage").innerHTML = `<video controls autoplay playsinline muted src="${esc(url)}"></video>`;
+  const bvid = $("#pTitle").dataset.bvid || "";
+  // 封面先当 poster：首帧还没解出来时屏幕不是黑的（感知上等于“秒出画面”）
+  const poster = ((state.data && state.data.video) || []).find(x => x.bvid === bvid)?.cover || "";
+  $("#pStage").innerHTML = `<video controls autoplay playsinline muted preload="auto"
+    ${poster?`poster="${esc(imgUrl(poster))}"`:""} src="${esc(url)}"></video>`;
   const video = $("#pStage video");
   unmuteOnTap(video);
-  const bvid = $("#pTitle").dataset.bvid || "";
   const last = progGet(bvid);
   video.onloadedmetadata = () => {
     if(last && last.cur > 3 && last.dur && last.cur < last.dur - 5){
@@ -1170,31 +1743,111 @@ function renderEps(eps){
     };
   });
 }
+/* 后端给的 type 优先；老数据没 type 时按 URL 猜，猜不出就当网页（绝不塞进 <video>） */
+function hostOfUrl(u){ try{ return new URL(u).host; }catch(e){ return ""; } }
+function inferPlayType(url, given){
+  if(given) return given;
+  const u = String(url || "").toLowerCase();
+  if(!u) return "none";
+  if(u.indexOf(".m3u8") >= 0) return "hls";
+  if(/\.(mp4|m4v|webm|mov)(\?|#|$)/.test(u)) return "mp4";
+  if(/pan\.baidu|pan\.quark|aliyundrive|alipan|cloud\.189|123pan|weiyun/.test(u)) return "pan";
+  return "iframe";
+}
+
+function noSourceHint(reason, url){
+  $("#pStage").innerHTML = `<div style="max-width:520px;margin:6vh auto;padding:28px 24px;border-radius:16px;
+      background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);text-align:center;color:#cfcfe3">
+      <div style="font-size:34px;line-height:1">🔌</div>
+      <div style="margin:12px 0 6px;font-size:17px;font-weight:600;color:#fff">这个结果暂时没有可用的播放源</div>
+      <div style="font-size:13px;line-height:1.7;color:#9d9db8">${esc(reason || "采集站这次没返回直链，通常是源站换了域名或已失效。换个源试试，通常还能看。")}</div>
+      <div style="margin-top:18px;display:flex;gap:10px;justify-content:center">
+        <button id="nsAgain" style="padding:8px 18px;border-radius:10px;border:1px solid rgba(255,255,255,.14);
+            background:rgba(255,255,255,.06);color:#fff;cursor:pointer">换个结果</button>
+        ${url ? `<button id="nsCopy" style="padding:8px 18px;border-radius:10px;border:1px solid rgba(255,255,255,.14);
+            background:transparent;color:#9d9db8;cursor:pointer">复制链接</button>` : ""}
+      </div></div>`;
+  $("#nsAgain").onclick = () => closeMask("#playerMask");
+  if(url && $("#nsCopy")) $("#nsCopy").onclick = () => {
+    navigator.clipboard?.writeText(url);
+    $("#nsCopy").textContent = "已复制";
+  };
+}
+
 async function playEpisode(eps, i){
   const ep = eps[i]; if(!ep) return;
-  $("#pBar").innerHTML = `<span>${esc(ep.label||"")}</span><span style="flex:1"></span><span>自配源</span>`;
+  const type = inferPlayType(ep.url, ep.type);
+  const badge = {hls:"HLS 直连", mp4:"MP4 直连", pan:"网盘", iframe:"网页源", none:"无源"}[type] || "未知";
+  $("#pBar").innerHTML = `<span>${esc(ep.label||"")}</span><span style="flex:1"></span><span>${badge}</span>`;
+
+  if(type === "none" || !ep.url){
+    return noSourceHint("这个源没有给出任何播放地址。", "");
+  }
+
+  if(type === "pan"){
+    $("#pStage").innerHTML = `<div style="max-width:460px;margin:8vh auto;text-align:center;color:#cfcfe3">
+        <div style="font-size:30px">☁️</div>
+        <div style="margin:12px 0 18px;font-size:15px">这条是网盘资源，需要跳转到网盘观看</div>
+        <button id="panGo" style="padding:10px 26px;border-radius:12px;border:0;cursor:pointer;
+            background:linear-gradient(135deg,#ff9ad5,#a78bfa);color:#fff;font-size:15px">前往网盘观看</button>
+        <div style="margin-top:12px;font-size:12px;color:#8b8ba7">${esc(hostOfUrl(ep.url))}</div></div>`;
+    $("#panGo").onclick = () => window.open(ep.url, "_blank", "noopener");
+    return;
+  }
+
+  if(type === "iframe"){
+    // 网页/分享页：只能嵌 iframe，绝不塞进 <video>（塞进去就是黑屏 + 报“格式不支持”）
+    $("#pStage").innerHTML = `<iframe src="${esc(ep.url)}" referrerpolicy="no-referrer"
+        allowfullscreen allow="autoplay; fullscreen; encrypted-media"
+        style="width:100%;height:100%;border:0;background:#000"></iframe>
+        <div style="position:absolute;left:0;right:0;bottom:0;padding:8px 12px;font-size:12px;
+            background:linear-gradient(transparent,rgba(0,0,0,.6));color:#bbb">
+          网页源（部分站点禁止嵌入，打不开就
+          <a href="${esc(ep.url)}" target="_blank" rel="noopener" style="color:#ffb6de">在新窗口看</a>）
+        </div>`;
+    return;
+  }
+
   const src = streamUrl(ep.url, "");
-  if(ep.url.includes(".m3u8")){
-    $("#pStage").innerHTML = `<video controls autoplay playsinline muted></video>`;
+  if(type === "hls"){
+    _killHls();                        // 【修复】切集/换源先销毁上一个 hls（worker + buffer），再建新的
+    $("#pStage").innerHTML = `<video controls autoplay playsinline muted preload="auto"></video>`;
     const video = $("#pStage video");
     unmuteOnTap(video);
     try{
       await ensureHls();
-      if(hlsInstance){ hlsInstance.destroy(); }
+      const ss = { id: playSeq };      // 记下当前令牌：await 期间用户又切了片，就别再建实例
+      if(!playIsCurrent(ss.id)) return;
       if(video.canPlayType("application/vnd.apple.mpegurl")){
         video.src = src;
       }else{
-        hlsInstance = new Hls({maxBufferLength:40, maxMaxBufferLength:120});
+        hlsInstance = new Hls({
+          enableWorker: true,             // 解析放到 worker，主线程不卡
+          lowLatencyMode: false,          // 采集源不是 LL-HLS，开了反而更容易断
+          backBufferLength: 20,           // 回退缓冲 20s，省内存
+          maxBufferLength: 24,            // 起播门槛从 40s 降到 24s：更快出画面
+          maxMaxBufferLength: 60,
+          maxBufferSize: 60 * 1000 * 1000,
+          startLevel: -1,                 // 交给 ABR，别钉死在某一档码率上
+          abrEwmaDefaultEstimate: 800000, // 8Mbps 初估，弱网会自动降档
+          startFragPrefetch: true,        // 先预取第一个分片
+          manifestLoadingTimeOut: 8000,
+          manifestLoadingMaxRetry: 3,
+          fragLoadingTimeOut: 12000,
+          fragLoadingMaxRetry: 4
+        });
         hlsInstance.loadSource(src);
         hlsInstance.attachMedia(video);
         hlsInstance.on(Hls.Events.ERROR, (_, data)=>{
-          if(data.fatal) showPlayerError("这个源的分片加载失败（源可能已失效）", null, $("#pTitle").textContent);
+          if(data.fatal) showPlayerError("这个源的分片加载失败（源可能已失效）", ep.url, $("#pTitle").textContent);
         });
       }
-    }catch(e){ showPlayerError("播放器加载失败："+e.message, null, $("#pTitle").textContent); }
+    }catch(e){ showPlayerError("播放器加载失败："+e.message, ep.url, $("#pTitle").textContent); }
   }else{
-    $("#pStage").innerHTML = `<video controls autoplay playsinline muted src="${esc(src)}"></video>`;
-    unmuteOnTap($("#pStage video"));
+    $("#pStage").innerHTML = `<video controls autoplay playsinline muted preload="auto" src="${esc(src)}"></video>`;
+    const video = $("#pStage video");
+    unmuteOnTap(video);
+    video.onerror = () => showPlayerError("这个直链播不了（可能是防盗链或已失效）", ep.url, $("#pTitle").textContent);
   }
 }
 
@@ -1289,7 +1942,16 @@ async function openSrc(){
   renderSrc();
 }
 function renderSrc(){
-  $("#srcList").innerHTML = srcDraft.map((s,i)=>`
+  const fixedN = srcDraft.filter(s=>s.locked).length;
+  $("#srcList").innerHTML = (fixedN ? `<div class="hint" style="margin:0 0 10px">前 <b>${fixedN}</b> 个是内置固定源，只读，删不掉也改不了；下面的才是你自己加的。</div>` : "") +
+    srcDraft.map((s,i)=> s.locked ? `
+    <div class="srcrow locked">
+      <input type="text" value="${esc(s.name||"")}" readonly>
+      <input type="text" value="${esc(s.api||"")}" readonly>
+      ${statusBadge(s.api||"")}
+      <span class="lockTag">内置</span>
+      <span class="del off">✕</span>
+    </div>` : `
     <div class="srcrow">
       <input type="text" data-i="${i}" data-k="name" value="${esc(s.name||"")}" placeholder="源名称">
       <input type="text" data-i="${i}" data-k="api" value="${esc(s.api||"")}" placeholder="https://xxx/api.php/provide/vod/" style="grid-column:span 1">
@@ -1474,17 +2136,22 @@ document.addEventListener("click", e => {
   if(vc){ playVideo(+vc.dataset.vidx); return; }
   const rd = e.target.closest("[data-read]");
   if(rd){ readInPage(rd.dataset.read); return; }
+  const ic = e.target.closest("[data-imgix]");
+  if(ic){ openLightbox(+ic.dataset.imgix); return; }
   const fc = e.target.closest("[data-fidx]");
   if(fc){
     const f = state.data?.film?.[+fc.dataset.fidx];
     if(!f) return;
-    const match = (state.data?.video||[]).find(v => v._src && v.title && (v.title.includes(f.title) || f.title.includes(v.title)));
-    if(match){ playVideo(state.data.video.indexOf(match)); }
-    else window.open(f.url, "_blank", "noopener");
+    // ① 采集源条目：带 vidx，直接开播
+    if(f.vidx != null && state.data?.video?.[f.vidx]){ playVideo(f.vidx); return; }
+    // ② 已经解析过站内地址的条目
+    if(f.id && f._src){ playItem(f); return; }
+    // ③ 豆瓣片单条目：按片名去采集源里现捞一条可播地址
+    playFilmLookup(f);
     return;
   }
   const op = e.target.closest("[data-open]");
-  if(op){ window.open(op.dataset.open, "_blank", "noopener"); return; }
+  if(op){ openExt(op.dataset.open); return; }
   const h = e.target.closest("[data-q]");
   if(h){ runSearch(h.dataset.q, "all"); return; }
   const tab = e.target.closest(".tab");
@@ -1516,7 +2183,8 @@ function bindSuggest(input, boxEl){
     ).join("");
     boxEl.classList.add("on");
   };
-  input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(show, 120); });
+  const runShow = debounce(show, SUGGEST_DEBOUNCE);   // 300ms 防抖，连打只算最后一次
+  input.addEventListener("input", runShow);
   input.addEventListener("focus", show);
   input.addEventListener("blur", () => setTimeout(hide, 180));
   // ↑↓ 在候选里上下选（选中的直接写进输入框，Enter 就搜它）
@@ -1598,6 +2266,75 @@ $("#homeSites").innerHTML = HOME_SITES.map(s=>`
     <div class="sdesc">${esc(s.desc)}</div><div class="sgo">打开 →</div>
   </a>`).join("");
 
+/* ---------------- 虚拟列表：只渲染视口内的行，上千条也不卡 ---------------- */
+(function(){
+  let cur = null;                      // 当前挂载的实例；新结果进来先销毁旧的，避免监听泄漏
+  function docTop(el){                 // 用 offsetTop 累加，不受祖先 transform 影响
+    let y = 0;
+    while(el){ y += el.offsetTop; el = el.offsetParent; }
+    return y;
+  }
+  window.psVirtualGrid = function(host, items, renderItem){
+    if(cur) cur.destroy();
+    cur = null;
+    if(!host || !items || !items.length) return;
+    const overscan = 2;                // 上下各多画 2 行，快速滚动不露白
+    let cols = 1, gap = 14, rowH = 0, raf = 0, last = [-1, -1];
+    host.classList.add("vg-host");
+    host.innerHTML = '<div class="vg-inner"></div>';
+    const inner = host.firstElementChild;
+
+    function measure(){                // 列数由 auto-fill 实际算出的轨道数决定，行高量一张卡
+      const cs = getComputedStyle(inner);
+      gap = parseFloat(cs.rowGap) || 14;
+      const tpl = cs.gridTemplateColumns;
+      cols = (tpl && tpl !== "none") ? tpl.split(" ").length : 1;
+      const card = inner.querySelector(".vcard");
+      const h = card ? card.getBoundingClientRect().height : 0;
+      if(h > 20) rowH = h + gap;
+    }
+    function paint(force){
+      if(!rowH){                       // 首帧先画几行，量出真实行高再接管
+        inner.innerHTML = items.slice(0, Math.max(cols, 1) * 3).map(renderItem).join("");
+        measure();
+        if(!rowH) return;              // 还没量到（图没加载/被隐藏），下次滚动再试
+        force = true;
+      }
+      const rows = Math.ceil(items.length / cols);
+      host.style.height = Math.max(0, rows * rowH - gap) + "px";
+      const top = docTop(host);
+      const y = window.scrollY, vh = window.innerHeight;
+      const first = Math.max(0, Math.floor((y - top) / rowH) - overscan);
+      const lastRow = Math.min(rows, Math.ceil((y + vh - top) / rowH) + overscan);
+      const a = first * cols, b = Math.min(items.length, lastRow * cols);
+      if(!force && a === last[0] && b === last[1]) return;   // 没换页就不重绘 DOM
+      last = [a, b];
+      inner.style.transform = `translate3d(0,${first * rowH}px,0)`;
+      inner.innerHTML = items.slice(a, b).map(renderItem).join("");
+    }
+    let tmr = 0;
+    function flush(){ raf = 0; clearTimeout(tmr); tmr = 0; paint(); }
+    function onScroll(){
+      if(raf || tmr) return;                       // 一帧只算一次
+      raf = requestAnimationFrame(flush);
+      // 兜底：rAF 在后台标签/被节流时可能不触发，120ms 后强制补一帧
+      tmr = setTimeout(() => { if(raf){ cancelAnimationFrame(raf); flush(); } }, 120);
+    }
+    const onResize = debounce(() => { rowH = 0; last = [-1, -1]; paint(true); }, 150);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize);
+    paint(true);
+    cur = {
+      destroy(){
+        window.removeEventListener("scroll", onScroll);
+        window.removeEventListener("resize", onResize);
+        if(raf) cancelAnimationFrame(raf);
+        clearTimeout(tmr);
+      }
+    };
+  };
+})();
+
 /* ---------------- 启动 ---------------- */
 loadHis();
 loadFav();
@@ -1628,6 +2365,44 @@ if(P.get("play")) playItem({bvid:P.get("play"), title:"站内播放", url:"https
 if(P.get("read")) readInPage(P.get("read"));
 if(P.get("login")==="1") setTimeout(startLogin, 600);
 if(P.get("src")==="1") setTimeout(openSrc, 400);
+
+// AI 助手入口：点击切到对话式搜索界面（同一个服务，不同页面）
+const goAI = () => { location.href = "/ai"; };
+const fab = $("#aiFab"); if(fab) fab.onclick = goAI;
+const aiTool = $("#aiTool"); if(aiTool) aiTool.onclick = goAI;
+
+/* ---------------- 左右侧栏折叠：只切 class，布局交给 CSS 过渡 ---------------- */
+(function(){
+  const body = document.body;
+  function animStart(){
+    body.classList.add("collapsing");
+    clearTimeout(animStart.t);
+    animStart.t = setTimeout(() => body.classList.remove("collapsing"), 320);
+  }
+  function bind(btnId, cls, key, on, off){
+    const btn = document.getElementById(btnId);
+    if(!btn) return;
+    const setA11y = open => {
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      btn.setAttribute("aria-label", open ? on : off);
+    };
+    setA11y(!body.classList.contains(cls));
+    btn.addEventListener("click", () => {
+      animStart();
+      const collapsed = body.classList.toggle(cls);
+      try{ localStorage.setItem(key, collapsed ? "1" : "0"); }catch(e){}
+      setA11y(!collapsed);
+    });
+  }
+  bind("sbToggle", "sb-collapsed", "ps_sb_collapsed", "收起侧栏", "展开侧栏");
+  bind("railToggle", "rail-collapsed", "ps_rail_collapsed", "收起右侧面板", "展开右侧面板");
+  document.addEventListener("keydown", e => {
+    if((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")){
+      e.preventDefault();
+      const b = document.getElementById("sbToggle"); if(b) b.click();
+    }
+  });
+})();
 </script>
 </body>
 </html>
